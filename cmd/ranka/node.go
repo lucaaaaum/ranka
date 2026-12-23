@@ -69,7 +69,7 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			tasks.Go(func() { updater.Run(ctx) })
 			tasks.Go(func() { control.Serve(ctx, orders, updater.Order) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
-			if err := nodes.Run(ctx, connections, cfg.Fleet, updater.Receive); err != nil {
+			if err := nodes.Run(ctx, connections, cfg.Fleet, updater.Receive, updater.Serve); err != nil {
 				return fmt.Errorf("the node stopped: %w", err)
 			}
 			log.Info("Stopped the node")

@@ -39,7 +39,6 @@ func TestActions(t *testing.T) {
 	}{
 		{"update lock", func(ctx context.Context, s *Service) error { return s.UpdateLock(ctx, "/fleet", "/lock") }, []string{nixFlag + "flake update --flake /fleet --output-lock-file /lock"}},
 		{"sign", func(ctx context.Context, s *Service) error { return s.Sign(ctx, system, "/run/key") }, []string{nixFlag + "store sign --recursive --key-file /run/key " + string(system)}},
-		{"copy", func(ctx context.Context, s *Service) error { return s.Copy(ctx, system, "ada") }, []string{nixFlag + "copy --to ssh://ada " + string(system)}},
 		{"activate", func(ctx context.Context, s *Service) error { return s.Activate(ctx, system) }, []string{
 			"nix-env --profile /nix/var/nix/profiles/system --set " + string(system),
 			"systemd-run --unit ranka-switch --collect --quiet --wait --service-type exec " + string(system) + "/bin/switch-to-configuration switch",

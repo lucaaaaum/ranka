@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -29,6 +30,11 @@ func (e events) Joined(node fleet.NodeId) { e <- event{"joined", node, ""} }
 func (e events) Left(node fleet.NodeId)   { e <- event{"left", node, ""} }
 func (e events) Received(from fleet.NodeId, message []byte) {
 	e <- event{"received", from, string(message)}
+}
+
+func (e events) Opened(_ context.Context, from fleet.NodeId, stream io.ReadWriteCloser) {
+	e <- event{"opened", from, ""}
+	io.Copy(stream, stream)
 }
 
 func (e events) expect(t *testing.T, want event) {
@@ -193,10 +199,10 @@ func connect(t *testing.T, from, to machine, protocols ...string) (*connection, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := tlsConfig(certificate, func(fleet.NodeId) bool { return true })
-	if len(protocols) > 0 {
-		config.NextProtos = protocols
+	if len(protocols) == 0 {
+		protocols = []string{protocol}
 	}
+	config := tlsConfig(certificate, func(fleet.NodeId) bool { return true }, protocols...)
 	conn, err := tls.Dial("tcp", to.Address, config)
 	if err != nil {
 		return nil, err

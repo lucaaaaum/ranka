@@ -22,7 +22,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 ## Nix
 
-`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (write an updated lock, list the hosts, build a host's system), `StoreService` (sign a path and copy it to a host, along with everything it depends on) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
+`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (write an updated lock, list the hosts, build a host's system), `StoreService` (sign a path, send it to another machine along with everything it depends on, and receive one) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
 
 `internal/infra/nix` fulfills all three with the Nix CLI, and is the only package that runs it. Nix's progress and errors go straight to stderr. When its context ends, a running program gets SIGTERM and ten seconds to stop.
 
@@ -68,10 +68,12 @@ A node's id is the SHA-256 of its public key.
 3. The builder writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory, after cloning the flake's repository.
 4. The builder builds every `nixosConfigurations.<host>` with that lock. If one fails, no node gets anything and the repository keeps its lock.
 5. The builder commits the lock to the repository and pushes it, if it changed. It never forces: when someone pushed during the build, the push is refused and the next update tries again. Failing to clone or push is logged, and the update goes on.
-6. The builder copies each node its system with `nix copy --to ssh://<host>`, all at once, then tells it to switch. A node out of reach is left behind until the next update, without stopping the others. root on the builder must be able to log in as root to every node by its name, with the host key already known.
+6. The builder sends each node its system, all at once, then tells it to switch. A node out of reach is left behind until the next update, without stopping the others.
 7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
 
 How each node fared is only in its own logs.
+
+A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
 
 The repository comes from the flake's reference: `github:machado/fleet` is pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and its lock is not pushed. `internal/infra/git` fulfills the `LockRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
@@ -110,13 +112,14 @@ With `systemd.enable = false` the module creates no service and no timer: it onl
 
 ## Network
 
-`internal/domain/fleet` states what ranka needs from the network as the `Network` contract: run, send a message to a node, and tell a `Listener` when a node joins, sends a message or leaves. What concerns one node is told in order. `internal/infra/network` fulfills it with one TCP connection kept open between every two nodes.
+`internal/domain/fleet` states what ranka needs from the network as the `Network` contract: run, send a message or open a stream to a node, and tell a `Listener` when a node joins, sends a message, opens a stream or leaves. What concerns one node is told in order. `internal/infra/network` fulfills it with one TCP connection kept open between every two nodes.
 
 - **Who dials:** of two nodes, the one with the lowest id, so they never open two connections to each other. It must be able to reach the other's address. It tries again after 100 ms, then twice as long each time, up to 30 s.
 - **Security:** TLS 1.3 on both sides. Each node presents a certificate made from its key, and accepts only the keys the fleet declares; certificate authorities, names and dates play no part. The protocol's version (`ranka/1`) is negotiated in the handshake, so nodes that could not understand each other don't connect.
 - **Heartbeats:** each side sends one every interval. A connection silent for three intervals is closed, and its node has left; this is how a node that lost power is noticed.
 - **Replacement:** a new connection from a node closes the previous one, which a node that restarted may have left open on the other side.
 - **Messages:** up to 1 MiB each. Sending does not confirm that the message arrived.
+- **Streams:** for anything bigger, a node opens a stream to another one: a connection of its own, on the same port and with the same keys, so it never delays the heartbeats. It is always dialed by the node that dials the other, at the other's request if need be, so the builder also reaches a node whose address it can't.
 
 ## Packaging and releases
 

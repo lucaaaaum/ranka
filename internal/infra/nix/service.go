@@ -20,11 +20,12 @@ var (
 // Service fulfills the domain's Nix contracts through the Nix CLI, the only
 // interface to Nix that is there on every NixOS host.
 type Service struct {
-	command Command
+	command      Command
+	daemonSocket string
 }
 
 func NewService(command Command) *Service {
-	return &Service{command: command}
+	return &Service{command: command, daemonSocket: daemonSocket}
 }
 
 func (s *Service) UpdateLock(ctx context.Context, flake nix.Flake, lockFile string) error {
@@ -75,11 +76,6 @@ func (s *Service) BuildSystem(ctx context.Context, flake nix.Flake, lockFile str
 
 func (s *Service) Sign(ctx context.Context, path nix.StorePath, keyFile string) error {
 	_, err := s.nix(ctx, "store", "sign", "--recursive", "--key-file", keyFile, string(path))
-	return err
-}
-
-func (s *Service) Copy(ctx context.Context, path nix.StorePath, to nix.Host) error {
-	_, err := s.nix(ctx, "copy", "--to", "ssh://"+string(to), string(path))
 	return err
 }
 

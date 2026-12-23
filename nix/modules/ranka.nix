@@ -84,8 +84,7 @@ in
               default = [ ];
               description = ''
                 What the node does besides receiving updates. The `builder`, one
-                per fleet, builds every system and sends each node its own over
-                SSH, as root.
+                per fleet, builds every system and sends each node its own.
               '';
             };
           };
@@ -152,7 +151,7 @@ in
         Whether to run `ranka node` as a systemd service. Without it, the
         module only installs ranka and writes its configuration, with no update on
         a schedule, and running
-        `ranka node`, as root, is up to you. It needs Nix and an SSH client in
+        `ranka node`, as root, is up to you. It needs Nix and Git in
         its PATH.
       '';
     };

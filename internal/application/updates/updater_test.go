@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,6 @@ func systemOf(host nix.Host) nix.StorePath {
 // world stands for Nix and the network, and records what happens to them.
 // What is in broken fails.
 type world struct {
-	fleet.Network
 	hosts  []nix.Host
 	broken []string
 	hold   chan struct{}
@@ -81,14 +81,43 @@ func (w *world) BuildSystem(_ context.Context, _ nix.Flake, lockFile string, hos
 
 func (w *world) Sign(context.Context, nix.StorePath, string) error { return nil }
 
-func (w *world) Copy(_ context.Context, path nix.StorePath, to nix.Host) error {
-	if path != systemOf(to) {
+func (w *world) Send(ctx context.Context, path nix.StorePath, open func(context.Context) (io.ReadWriteCloser, error)) error {
+	stream, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	if to := stream.(streamTo); path != systemOf(to.host) {
 		return errors.New("the system of another host")
 	}
-	return w.record("copy " + string(to))
+	return nil
 }
 
-func (w *world) Send(to fleet.NodeId, message []byte) error {
+func (w *world) Receive(context.Context, io.ReadWriteCloser) error { return w.record("receive") }
+
+// streamTo stands for a stream to a node.
+type streamTo struct {
+	io.ReadWriteCloser
+	host nix.Host
+}
+
+// wire is the network of the world, apart because both send.
+type wire struct {
+	fleet.Network
+	*world
+}
+
+func (w wire) Run(context.Context, fleet.Listener) error { return nil }
+
+func (w wire) Open(_ context.Context, to fleet.NodeId) (io.ReadWriteCloser, error) {
+	for _, node := range members {
+		if node.Id() == to {
+			return streamTo{host: node.Name}, w.record("copy " + string(node.Name))
+		}
+	}
+	return nil, fleet.ErrUnreachable
+}
+
+func (w wire) Send(to fleet.NodeId, message []byte) error {
 	for _, node := range members {
 		if node.Id() == to {
 			return w.record("send " + string(node.Name) + " " + string(message))
@@ -103,7 +132,7 @@ func (w *world) Activate(_ context.Context, system nix.StorePath) error {
 
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
-	updater := New(self, members, "/fleet", "/lock", w, w, w, w, w)
+	updater := New(self, members, "/fleet", "/lock", w, wire{world: w}, w, w, w)
 	var running sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	running.Go(func() { updater.Run(ctx) })
@@ -207,7 +236,7 @@ func TestOtherNodesAskTheBuilder(t *testing.T) {
 
 func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 	w := &world{}
-	updater := New(machado, members, "", "", nil, w, w, w, w)
+	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w)
 	for _, ignored := range []struct {
 		from    fleet.Node
 		content string
@@ -235,5 +264,19 @@ func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 
 	if want := []string{"activate " + string(systemOf("machado"))}; !slices.Equal(w.recorded(), want) {
 		t.Errorf("did %q, want %q", w.recorded(), want)
+	}
+}
+
+func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
+	w := &world{broken: []string{"receive"}}
+	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w)
+
+	updater.Serve(t.Context(), grace, nil)
+	if got := w.recorded(); len(got) != 0 {
+		t.Errorf("a node that is not the builder made this one %q", got)
+	}
+	updater.Serve(t.Context(), ada, nil)
+	if got := w.recorded(); !slices.Equal(got, []string{"receive"}) {
+		t.Errorf("did %q for the builder", got)
 	}
 }

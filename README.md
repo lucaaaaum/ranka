@@ -30,9 +30,8 @@ ranka is starting out, but it already updates a fleet. The `release/v0.1.0` bran
 1. Create each node's key with `ranka keygen <file>`, which prints the public key. Deliver the file to its host, with sops-nix for example.
 2. Add ranka to the flake's inputs and `ranka.nixosModules.default` to every host.
 3. Declare the fleet in `services.ranka`, as [ARCHITECTURE.md](ARCHITECTURE.md#nixos-module) shows, with one node as the builder and the flake it builds, and switch every host.
-4. Let root on the builder log in over SSH as root to every other host, by the host's name (`ssh root@machado`), and connect once to accept each host key.
-5. Let root on the builder push to the flake's repository, for example with a deploy key that can write, since each update commits its `flake.lock` there. `services.ranka.pushLock = false` turns that off.
-6. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
+4. Let root on the builder push to the flake's repository, for example with a deploy key that can write, since each update commits its `flake.lock` there. `services.ranka.pushLock = false` turns that off.
+5. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
 
 ## Building it
 
