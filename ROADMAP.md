@@ -51,6 +51,9 @@
 - [x] Setting: the interval between heartbeats.
 - [ ] Setting: a ping every few seconds instead of a connection kept open, for the whole fleet.
 - [x] `ranka status`: shows the state of the network and the connections of the node it runs on.
+- [x] `ranka status` drawn with charmbracelet's lipgloss.
+- [ ] `ranka nodes list`: lists every node and how many nodes each one is connected to.
+- [ ] `ranka nodes <node> list`: lists the nodes that node is connected to.
 
 ### Node order
 

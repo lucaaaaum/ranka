@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
     grace.execute("ranka node >&2 &")
     logs(ada, "A node joined node=grace")
     print(ada.succeed("ranka status"))
-    ada.succeed("ranka status | grep 'connected to 1 of the 2 other nodes'")
+    ada.succeed("ranka status | grep 'Connected to 1 other node, 1 disconnected'")
     grace.succeed("ranka status | grep 'ada .* connected'")
   '';
 }
