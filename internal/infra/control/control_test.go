@@ -17,10 +17,8 @@ import (
 )
 
 var known = fleet.Status{
-	Self: fleet.Node{Name: "ada", Roles: []fleet.Role{fleet.Builder}},
-	Connections: []fleet.Connection{
-		{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Connected: true, Since: time.Unix(1, 0).UTC()},
-	},
+	{Node: fleet.Node{Name: "ada", Roles: []fleet.Role{fleet.Builder}}, Connected: true, Since: time.Unix(1, 0).UTC(), Update: fleet.Outdated, Activity: fleet.Switching},
+	{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Since: time.Unix(2, 0).UTC(), Update: fleet.Unknown},
 }
 
 func serve(t *testing.T, path string, update func() error) {

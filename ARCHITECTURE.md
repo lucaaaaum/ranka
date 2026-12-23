@@ -14,7 +14,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka update` orders an update of the whole fleet from this machine's node, and returns once the node accepts the order, not when the update is done. The [Update](#update) section tells what follows.
 
-`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes, then each other node's role, address, state and for how long, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. It does not tell how the other nodes are connected among themselves. Like `ranka update`, it needs root; it fails at once when the node is not running.
+`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated` or `unknown`. It does not tell how the other nodes are connected among themselves. Like `ranka update`, it needs root; it fails at once when the node is not running.
 
 `ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. It logs those that join and leave, takes orders and carries out updates. It must run as root, which switching systems requires.
 
@@ -24,7 +24,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 ## Nix
 
-`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (write an updated lock, list the hosts, build a host's system), `StoreService` (sign a path, send it to another machine along with everything it depends on, and receive one) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
+`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (write an updated lock, list the hosts, build a host's system), `StoreService` (sign a path, send it to another machine along with everything it depends on, and receive one) and `SystemService` (activate a system, and tell which one runs). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
 
 `internal/infra/nix` fulfills all three with the Nix CLI, and is the only package that runs it. Nix's progress and errors go straight to stderr. When its context ends, a running program gets SIGTERM and ten seconds to stop.
 
@@ -74,6 +74,14 @@ A node's id is the SHA-256 of its public key.
 7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
 
 How each node fared is only in its own logs.
+
+### Who is updated
+
+The builder keeps the systems of the last update that built, one per host, in `systems.json` in the state directory. A node is updated when it runs (`/run/current-system`) the one built for it, and outdated when it runs any other: it was out of reach, its switch failed, or someone switched it by hand. It says nothing about newer versions of the flake's inputs.
+
+`internal/application/nodes` has every node report to all the others which system it runs and what it is doing for an update, when a node joins, when what it does changes, and, checking every 10 s, when its system changed without ranka. The builder's reports also carry the systems of the last update. So any node can tell the state of the whole fleet at once, without asking. What it last heard from a node that left still counts, unless that node was in the middle of an update. The state is unknown when there was no update since the builder began to keep the systems, or when the node has not reported, as one that runs v0.1.0.
+
+### Sending a system
 
 A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
 
@@ -125,7 +133,7 @@ With `systemd.enable = false` the module creates no service and no timer: it onl
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status, and `checks.<system>.update` updates two from end to end. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status, and `checks.<system>.update` updates two from end to end and leaves one behind. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 

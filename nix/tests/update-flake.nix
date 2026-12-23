@@ -17,6 +17,8 @@
               ${./tools}/busybox mkdir -p $out/bin
               ${./tools}/busybox cp ${./switch.sh} $out/bin/switch-to-configuration
               ${./tools}/busybox chmod +x $out/bin/switch-to-configuration
+              # Keeps the machine's programs in reach once this is its system.
+              ${./tools}/busybox ln -s /run/booted-system/sw $out/sw
               echo "${host} ${motto.text}" > $out/motto
             ''
           ];

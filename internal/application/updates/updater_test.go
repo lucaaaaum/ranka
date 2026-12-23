@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -38,8 +39,10 @@ type world struct {
 	broken []string
 	hold   chan struct{}
 
-	mutex  sync.Mutex
-	events []string
+	mutex      sync.Mutex
+	events     []string
+	activities []string
+	built      fleet.Systems
 }
 
 func (w *world) record(event string) error {
@@ -130,9 +133,24 @@ func (w *world) Activate(_ context.Context, system nix.StorePath) error {
 	return w.record("activate " + string(system))
 }
 
+func (w *world) Current() (nix.StorePath, error) { return "", nil }
+
+func (w *world) Begin(activity fleet.Activity) func() {
+	w.tell("begin " + activity)
+	return func() { w.tell("end " + activity) }
+}
+
+func (w *world) tell(change fleet.Activity) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	w.activities = append(w.activities, string(change))
+}
+
+func (w *world) Built(systems fleet.Systems) { w.built = systems }
+
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
-	updater := New(self, members, "/fleet", "/lock", w, wire{world: w}, w, w, w)
+	updater := New(self, members, "/fleet", "/lock", w, wire{world: w}, w, w, w, w)
 	var running sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	running.Go(func() { updater.Run(ctx) })
@@ -200,6 +218,27 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 	}
 }
 
+func TestUpdaterTellsItsProgress(t *testing.T) {
+	builder := &world{hosts: []nix.Host{"ada", "machado"}}
+	updater := start(t, ada, members, builder)
+	if err := updater.Order(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the end of the update", func() bool { return !updater.updating.Load() })
+	if want := []string{"begin building", "begin sending", "begin switching", "end switching", "end sending", "end building"}; !slices.Equal(builder.activities, want) {
+		t.Errorf("the builder told %q, want %q", builder.activities, want)
+	}
+	if want := (fleet.Systems{"ada": systemOf("ada"), "machado": systemOf("machado")}); !maps.Equal(builder.built, want) {
+		t.Errorf("the builder built %v, want %v", builder.built, want)
+	}
+
+	peasant := &world{}
+	New(machado, members, "", "", nil, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
+	if want := []string{"begin receiving", "end receiving"}; !slices.Equal(peasant.activities, want) {
+		t.Errorf("the other node told %q, want %q", peasant.activities, want)
+	}
+}
+
 func TestBuilderDropsOrdersWhileUpdating(t *testing.T) {
 	w := &world{hosts: []nix.Host{"ada"}, hold: make(chan struct{})}
 	updater := start(t, ada, members, w)
@@ -236,7 +275,7 @@ func TestOtherNodesAskTheBuilder(t *testing.T) {
 
 func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 	w := &world{}
-	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w)
+	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w, w)
 	for _, ignored := range []struct {
 		from    fleet.Node
 		content string
@@ -269,7 +308,7 @@ func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 
 func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 	w := &world{broken: []string{"receive"}}
-	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w)
+	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w, w)
 
 	updater.Serve(t.Context(), grace, nil)
 	if got := w.recorded(); len(got) != 0 {

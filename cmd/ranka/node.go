@@ -21,6 +21,7 @@ import (
 	"ranka/internal/infra/keys"
 	"ranka/internal/infra/network"
 	infranix "ranka/internal/infra/nix"
+	"ranka/internal/infra/state"
 )
 
 func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, command infranix.Command) *cobra.Command {
@@ -60,8 +61,8 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if cfg.LockRepository.URL != "" {
 				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
 			}
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system)
-			presence := nodes.NewPresence(cfg.Self, cfg.Fleet)
+			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
+			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()

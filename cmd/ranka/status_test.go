@@ -36,7 +36,7 @@ func TestStatusOfTheNode(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(stdout.String(), "ada · ") || strings.Contains(stdout.String(), "\x1b") {
+	if !strings.Contains(stdout.String(), "● this node") || strings.Contains(stdout.String(), "\x1b") {
 		t.Errorf("status printed %q", stdout.String())
 	}
 	cancel()
@@ -51,70 +51,71 @@ func TestStatusWithoutAConfiguration(t *testing.T) {
 	}
 }
 
+func plain(t *testing.T, styled string) string {
+	t.Helper()
+	var out strings.Builder
+	if _, err := lipgloss.Fprint(&out, styled); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
 func TestRenderStatus(t *testing.T) {
 	now := time.Now()
-	ada := fleet.Node{Name: "ada", Address: "ada:7265", Roles: []fleet.Role{fleet.Builder}}
-	machado := fleet.Node{Name: "machado", Address: "machado:7265"}
-	grace := fleet.Node{Name: "grace", Address: "grace:7265"}
-	tests := []struct {
-		name   string
-		status fleet.Status
-		want   []string
-	}{
-		{
-			name: "some connected",
-			status: fleet.Status{Self: machado, Connections: []fleet.Connection{
-				{Node: ada, Connected: true, Since: now.Add(-2 * time.Hour)},
-				{Node: grace, Since: now.Add(-5 * time.Second)},
-			}},
-			want: []string{
-				"",
-				"  machado · peasant",
-				"  Connected to 1 other node, 1 disconnected",
-				"  ╭───────────────────────────────────────────────────╮",
-				"  │ NODE   ROLE     ADDRESS     STATE           FOR   │",
-				"  ├───────────────────────────────────────────────────┤",
-				"  │ ada    builder  ada:7265    ● connected     2h 0m │",
-				"  │ grace  peasant  grace:7265  ○ disconnected  5s    │",
-				"  ╰───────────────────────────────────────────────────╯",
-			},
-		},
-		{
-			name:   "alone",
-			status: fleet.Status{Self: ada},
-			want:   []string{"", "  ada · builder", "  There are no other nodes in the fleet"},
-		},
+	status := fleet.Status{
+		{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Connected: true, Since: now.Add(-76 * time.Hour), Update: fleet.Updated},
+		{Node: fleet.Node{Name: "ada", Address: "ada:7265", Roles: []fleet.Role{fleet.Builder}}, Connected: true, Since: now.Add(-2 * time.Hour), Update: fleet.Outdated, Activity: fleet.Switching},
+		{Node: fleet.Node{Name: "grace", Address: "grace:7265"}, Since: now.Add(-5 * time.Second), Update: fleet.Outdated},
+		{Node: fleet.Node{Name: "capitu", Address: "capitu:7265"}, Since: now, Update: fleet.Unknown},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var plain strings.Builder
-			if _, err := lipgloss.Fprintln(&plain, renderStatus(test.status, now)); err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for line := range strings.Lines(plain.String()) {
-				got = append(got, strings.TrimRight(line, " \n"))
-			}
-			if !slices.Equal(got, test.want) {
-				t.Errorf("rendered:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(test.want, "\n"))
-			}
-		})
+	want := []string{
+		"",
+		"  Connected to 1 other node, 2 disconnected",
+		"  Updating now",
+		"  ╭────────────────────────────────────────────────────────────────────╮",
+		"  │ NODE     ROLE     ADDRESS       STATE           FOR    SYSTEM      │",
+		"  ├────────────────────────────────────────────────────────────────────┤",
+		"  │ machado  peasant  machado:7265  ● this node     3d 4h  ✓ updated   │",
+		"  │ ada      builder  ada:7265      ● connected     2h 0m  ↻ switching │",
+		"  │ grace    peasant  grace:7265    ○ disconnected  5s     ✗ outdated  │",
+		"  │ capitu   peasant  capitu:7265   ○ disconnected  0s     ? unknown   │",
+		"  ╰────────────────────────────────────────────────────────────────────╯",
+	}
+	var got []string
+	for line := range strings.Lines(plain(t, renderStatus(status, now))) {
+		got = append(got, strings.TrimRight(line, " \n"))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("rendered:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func TestSummarize(t *testing.T) {
+func TestSummaries(t *testing.T) {
+	up := fleet.NodeStatus{Connected: true, Update: fleet.Updated}
+	off := fleet.NodeStatus{Update: fleet.Updated}
+	old := fleet.NodeStatus{Connected: true, Update: fleet.Outdated}
+	unknown := fleet.NodeStatus{Connected: true, Update: fleet.Unknown}
+	busy := fleet.NodeStatus{Connected: true, Update: fleet.Outdated, Activity: fleet.Receiving}
 	tests := []struct {
-		connected, disconnected int
-		want                    string
+		status      fleet.Status
+		connections string
+		systems     string
 	}{
-		{1, 0, "Connected to all nodes"},
-		{0, 1, "Not connected to any other node"},
-		{1, 2, "Connected to 1 other node, 2 disconnected"},
-		{2, 1, "Connected to 2 other nodes, 1 disconnected"},
+		{fleet.Status{up}, "There are no other nodes in the fleet", "All nodes are updated"},
+		{fleet.Status{up, up}, "Connected to all nodes", "All nodes are updated"},
+		{fleet.Status{up, off}, "Not connected to any other node", "All nodes are updated"},
+		{fleet.Status{up, old, off, off}, "Connected to 1 other node, 2 disconnected", "1 node is outdated"},
+		{fleet.Status{old, old, unknown, off}, "Connected to 2 other nodes, 1 disconnected", "2 nodes are outdated"},
+		{fleet.Status{old, busy}, "Connected to all nodes", "Updating now"},
+		{fleet.Status{unknown, unknown}, "Connected to all nodes", "Nobody knows which nodes are updated until the next update"},
+		{fleet.Status{up, unknown}, "Connected to all nodes", "Some nodes have not told which system they run"},
 	}
 	for _, test := range tests {
-		if got := summarize(test.connected, test.disconnected); got != test.want {
-			t.Errorf("summarize(%d, %d) = %q, want %q", test.connected, test.disconnected, got, test.want)
+		if got := plain(t, summarizeConnections(test.status)); got != test.connections {
+			t.Errorf("the connections of %v are %q, want %q", test.status, got, test.connections)
+		}
+		if got := plain(t, summarizeSystems(test.status)); got != test.systems {
+			t.Errorf("the systems of %v are %q, want %q", test.status, got, test.systems)
 		}
 	}
 }

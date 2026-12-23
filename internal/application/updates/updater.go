@@ -18,6 +18,14 @@ import (
 // ErrBusy tells that the builder is still working on a previous update.
 var ErrBusy = errors.New("an update is already running")
 
+// Progress learns how an update goes on this node.
+type Progress interface {
+	// Begin is told of an activity until end is called.
+	Begin(activity fleet.Activity) (end func())
+	// Built is told of the systems the builder is about to send.
+	Built(systems fleet.Systems)
+}
+
 // Updater is a node's part in the fleet's updates: it passes orders on to the
 // builder, updates the fleet when it is the builder, and switches this machine
 // to the systems the builder sends.
@@ -31,6 +39,7 @@ type Updater struct {
 	flakes   nix.FlakeService
 	store    nix.StoreService
 	system   nix.SystemService
+	progress Progress
 
 	updating atomic.Bool
 	orders   chan struct{}
@@ -40,7 +49,7 @@ type Updater struct {
 // New takes the flake the fleet is built from and the file that keeps its
 // updated lock, both of which only the builder uses, and the repository that
 // receives the lock, or nil to keep it only on this machine.
-func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, locks nix.LockRepository, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService) *Updater {
+func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, locks nix.LockRepository, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
 	return &Updater{
 		self:     self,
 		members:  members,
@@ -51,6 +60,7 @@ func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string,
 		flakes:   flakes,
 		store:    store,
 		system:   system,
+		progress: progress,
 		orders:   make(chan struct{}, 1),
 		received: make(chan nix.StorePath, 1),
 	}
@@ -74,6 +84,7 @@ func (u *Updater) Run(ctx context.Context) {
 }
 
 func (u *Updater) update(ctx context.Context) error {
+	defer u.progress.Begin(fleet.Building)()
 	log.Info("Updating the fleet...", "flake", u.flake)
 	publish := u.prepareToPublish(ctx)
 	if err := u.flakes.UpdateLock(ctx, u.flake, u.lockFile); err != nil {
@@ -84,7 +95,12 @@ func (u *Updater) update(ctx context.Context) error {
 		return err
 	}
 	publish()
-	u.distribute(ctx, built)
+	paths := fleet.Systems{}
+	for _, system := range built {
+		paths[system.Host] = system.Path
+	}
+	u.progress.Built(paths)
+	u.distribute(ctx, paths)
 	return nil
 }
 
@@ -110,11 +126,8 @@ func (u *Updater) prepareToPublish(ctx context.Context) func() {
 
 // distribute leaves this machine for last, since switching may restart ranka
 // and would cut the other nodes off.
-func (u *Updater) distribute(ctx context.Context, built []systems.System) {
-	paths := map[nix.Host]nix.StorePath{}
-	for _, system := range built {
-		paths[system.Host] = system.Path
-	}
+func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
+	defer u.progress.Begin(fleet.Sending)()
 	var deliveries sync.WaitGroup
 	for _, node := range u.members {
 		path, found := paths[node.Name]
@@ -149,6 +162,7 @@ func (u *Updater) deliver(ctx context.Context, node fleet.Node, system nix.Store
 }
 
 func (u *Updater) activate(ctx context.Context, system nix.StorePath) {
+	defer u.progress.Begin(fleet.Switching)()
 	log.Info("Switching to the system...", "system", system)
 	err := u.system.Activate(ctx, system)
 	if ctx.Err() != nil {
@@ -225,6 +239,7 @@ func (u *Updater) Serve(ctx context.Context, from fleet.Node, stream io.ReadWrit
 		log.Warn("Refused a stream, since only the builder sends systems", "node", from.Name)
 		return
 	}
+	defer u.progress.Begin(fleet.Receiving)()
 	if err := u.store.Receive(ctx, stream); err != nil {
 		log.Error("Failed to receive from the builder", "err", err)
 	}
