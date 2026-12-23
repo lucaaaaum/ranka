@@ -61,6 +61,25 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: nix build .#ranka --print-build-logs
 
+  nixos:
+    name: NixOS module
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The test boots virtual machines, which need KVM.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+      - name: Run the nodes in virtual machines
+        run: nix build .#checks.x86_64-linux.nixos-module --print-build-logs
+
   test:
     name: Test
     needs: changes

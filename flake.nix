@@ -31,6 +31,9 @@
           ranka = pkgs.callPackage ./nix/packages/ranka/default.nix { src = self; };
           default = ranka;
         };
+        checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          nixos-module = import ./nix/tests/ranka.nix self { inherit pkgs; };
+        };
         devShells = {
           default = pkgs.mkShell {
             buildInputs = shellPackages;
@@ -41,5 +44,11 @@
           };
         };
       }
-    );
+    )
+    // {
+      nixosModules = rec {
+        ranka = import ./nix/modules/ranka.nix self;
+        default = ranka;
+      };
+    };
 }

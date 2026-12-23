@@ -28,10 +28,12 @@
 
 ### Declaration
 
-- [ ] A NixOS module in ranka's flake, where the user declares the fleet: every node, its roles, its score and its public key.
-- [ ] The module generates, on each machine, a local TOML file that ranka reads.
-- [ ] The TOML file never holds a private key, only the path to the key file sops-nix delivers.
-- [ ] Decide: whether the module also runs ranka as a systemd service on every node, as lum and modlet do.
+- [x] A NixOS module in ranka's flake, where the user declares the fleet: every node, its address and its public key.
+- [ ] Each node's roles and score in the module.
+- [x] The module generates, on each machine, a local TOML file that ranka reads.
+- [x] The TOML file never holds a private key, only the path to the key file, which sops-nix can deliver.
+- [x] The module runs ranka as a systemd service on every node.
+- [x] Setting: no systemd service, only the package and the configuration.
 
 ### Roles
 
