@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +24,23 @@ func TestStatusOfTheNode(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "● this node") || strings.Contains(stdout.String(), "\x1b") {
 		t.Errorf("status printed %q", stdout.String())
+	}
+}
+
+func TestStatusForPrograms(t *testing.T) {
+	path := startNode(t)
+	var printed strings.Builder
+	if err := run(t.Context(), []string{"status", "--json", "--config", path}, &printed, io.Discard, fakeNix); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("unix", filepath.Join(filepath.Dir(path), "status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	followed, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || followed != printed.String() || !strings.Contains(followed, `"name":"ada","self":true`) {
+		t.Errorf("the socket gave %q, %v, and --json %q", followed, err, printed.String())
 	}
 }
 

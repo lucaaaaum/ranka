@@ -36,13 +36,13 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.Self.Name != "ada" || len(defaults.Fleet) != 2 || defaults.KeyFile != "/run/key" || defaults.Listen != DefaultListen || defaults.HeartbeatInterval != DefaultHeartbeatInterval || defaults.StateDir != DefaultStateDir || defaults.Socket != DefaultSocket {
+	if defaults.Self.Name != "ada" || len(defaults.Fleet) != 2 || defaults.KeyFile != "/run/key" || defaults.Listen != DefaultListen || defaults.HeartbeatInterval != DefaultHeartbeatInterval || defaults.StateDir != DefaultStateDir || defaults.Socket != DefaultSocket || defaults.StatusSocket != DefaultStatusSocket || defaults.StatusGroup != "" {
 		t.Errorf("Load = %+v", defaults)
 	}
 
-	changed, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\nlisten = \"127.0.0.1:1\"\nheartbeat_interval = \"5s\"\nflake = \"/fleet\"\nstate_dir = \"/state\"\nsocket = \"/socket\"\n"+nodes+"roles = [\"builder\"]\n"))
+	changed, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\nlisten = \"127.0.0.1:1\"\nheartbeat_interval = \"5s\"\nflake = \"/fleet\"\nstate_dir = \"/state\"\nsocket = \"/socket\"\nstatus_socket = \"/status\"\nstatus_group = \"wheel\"\n"+nodes+"roles = [\"builder\"]\n"))
 	builder, _ := changed.Fleet.Builder()
-	if err != nil || changed.Flake != "/fleet" || changed.StateDir != "/state" || changed.Socket != "/socket" || builder.Name != "machado" || changed.Listen != "127.0.0.1:1" || changed.HeartbeatInterval != 5*time.Second {
+	if err != nil || changed.Flake != "/fleet" || changed.StateDir != "/state" || changed.Socket != "/socket" || changed.StatusSocket != "/status" || changed.StatusGroup != "wheel" || builder.Name != "machado" || changed.Listen != "127.0.0.1:1" || changed.HeartbeatInterval != 5*time.Second {
 		t.Errorf("Load = %+v, %v", changed, err)
 	}
 }

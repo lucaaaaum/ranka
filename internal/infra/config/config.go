@@ -17,6 +17,7 @@ const (
 	DefaultListen            = ":7265"
 	DefaultStateDir          = "/var/lib/ranka"
 	DefaultSocket            = "/run/ranka/ranka.sock"
+	DefaultStatusSocket      = "/run/ranka-status.sock"
 	DefaultHeartbeatInterval = 15 * time.Second
 	minHeartbeatInterval     = time.Second
 )
@@ -36,6 +37,10 @@ type Config struct {
 	LockRepository nix.Repository
 	StateDir       string
 	Socket         string
+	// StatusSocket is where other programs follow the state of the fleet, and
+	// StatusGroup who may, besides root.
+	StatusSocket string
+	StatusGroup  string
 }
 
 type file struct {
@@ -48,6 +53,8 @@ type file struct {
 	Repository        string        `toml:"repository"`
 	StateDir          string        `toml:"state_dir"`
 	Socket            string        `toml:"socket"`
+	StatusSocket      string        `toml:"status_socket"`
+	StatusGroup       string        `toml:"status_group"`
 	Nodes             []nodeEntry   `toml:"nodes"`
 }
 
@@ -61,7 +68,7 @@ type nodeEntry struct {
 // Load reports everything wrong with the file at once, unknown keys included,
 // so a typo never passes for a default.
 func Load(path string) (Config, error) {
-	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, PushLock: true, StateDir: DefaultStateDir, Socket: DefaultSocket}
+	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, PushLock: true, StateDir: DefaultStateDir, Socket: DefaultSocket, StatusSocket: DefaultStatusSocket}
 	metadata, err := toml.DecodeFile(path, &content)
 	if err != nil {
 		return Config{}, fmt.Errorf("failed to read the configuration: %w", err)
@@ -115,6 +122,8 @@ func Load(path string) (Config, error) {
 		LockRepository:    lockRepository(content, flake),
 		StateDir:          content.StateDir,
 		Socket:            content.Socket,
+		StatusSocket:      content.StatusSocket,
+		StatusGroup:       content.StatusGroup,
 	}, nil
 }
 

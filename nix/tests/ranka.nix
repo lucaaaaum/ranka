@@ -39,7 +39,19 @@ pkgs.testers.runNixOSTest {
   name = "ranka";
 
   nodes = {
-    ada = machine "MC4CAQAwBQYDK2VwBCIEIGk+yGtFx5Be7ft5Abxe8cS32nGB09e+fXTrt5gVLZ/j";
+    ada = {
+      imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIGk+yGtFx5Be7ft5Abxe8cS32nGB09e+fXTrt5gVLZ/j") ];
+      environment.systemPackages = [
+        pkgs.jq
+        pkgs.socat
+      ];
+      services.ranka.statusGroup = "readers";
+      users.groups.readers = { };
+      users.users.capitu = {
+        isNormalUser = true;
+        extraGroups = [ "readers" ];
+      };
+    };
     machado = machine "MC4CAQAwBQYDK2VwBCIEIKmx8UumoyTvQZ5vw6LRWD602NG1Iqx26K2oyyxBfwsa";
     grace = {
       imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIGf+AsiX4T1MEtJVHQkOBFa+lykXRf9zXJKD4ISF0AQ9") ];
@@ -62,10 +74,18 @@ pkgs.testers.runNixOSTest {
     ada.succeed("ranka status | sed --quiet 7p | tee /dev/stderr | grep 'ada .* this node'")
     ada.fail("su nobody -s /bin/sh -c 'ranka status'")
 
+    follow = "$(command -v socat) -u UNIX-CONNECT:/run/ranka-status.sock -"
+    ada.fail(f"runuser --user nobody -- {follow}")
+    ada.succeed(f"systemd-run --unit follower --uid capitu --property StandardOutput=file:/tmp/state {follow}")
+    machado_is = "select(.nodes[] | select(.name == \"machado\") | .connected"
+    ada.wait_until_succeeds(f"jq --exit-status '{machado_is})' /tmp/state", timeout=10)
+
     machado.systemctl("stop ranka.service")
     logs(ada, "A node left")
     ada.succeed("ranka status | grep 'machado .* disconnected'")
     machado.fail("ranka status")
+    ada.wait_until_succeeds(f"tail --lines 1 /tmp/state | jq --exit-status '{machado_is} | not)'", timeout=10)
+    print(ada.succeed("ranka status --json | jq"))
 
     machado.systemctl("start ranka.service")
     logs(ada, "A node joined", times=2)

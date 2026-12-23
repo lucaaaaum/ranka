@@ -32,6 +32,8 @@ type Presence struct {
 	others     []*other
 	latest     fleet.Systems
 	activities []*fleet.Activity
+	// watched is closed, and replaced, when the status changes.
+	watched chan struct{}
 }
 
 // other is what this node knows of another one.
@@ -50,6 +52,7 @@ func NewPresence(self fleet.Node, members fleet.Fleet, system nix.SystemService,
 		repository: repository,
 		started:    time.Now(),
 		changed:    make(chan struct{}, 1),
+		watched:    make(chan struct{}),
 	}
 	for _, node := range members.Except(self.Id()) {
 		p.nodes[node.Id()] = node
@@ -94,6 +97,7 @@ func (p *Presence) keepReporting(ctx context.Context, network fleet.Network) {
 			continue
 		}
 		last = current
+		p.tellWatchers()
 		for id := range p.nodes {
 			// A node out of reach gets the report when it joins.
 			if err := network.Send(id, current); err != nil {
@@ -123,6 +127,13 @@ func (p *Presence) ownReport() report {
 		own.Latest = p.latest
 	}
 	return own
+}
+
+func (p *Presence) tellWatchers() {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	close(p.watched)
+	p.watched = make(chan struct{})
 }
 
 // Begin tells the fleet what this node is doing until end is called. When
@@ -158,6 +169,15 @@ func (p *Presence) Built(systems fleet.Systems) {
 	p.latest = systems
 	p.mutex.Unlock()
 	p.signal()
+}
+
+// Watch gives the status and a channel that is closed once it changes, while
+// Run is running.
+func (p *Presence) Watch() (fleet.Status, <-chan struct{}) {
+	p.mutex.Lock()
+	watched := p.watched
+	p.mutex.Unlock()
+	return p.Status(), watched
 }
 
 // Status can be asked at any time, even while Run is not running.
@@ -240,6 +260,7 @@ func (l listener) Received(from fleet.NodeId, message []byte) {
 				l.latest = received.Latest
 			}
 		})
+		l.tellWatchers()
 	}
 }
 

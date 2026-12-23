@@ -18,6 +18,7 @@ import (
 
 func statusCommand() *cobra.Command {
 	var configFile string
+	var asJSON bool
 	command := &cobra.Command{
 		Use:   "status",
 		Short: "Show the fleet's nodes, which are connected to this one and which are updated",
@@ -31,10 +32,15 @@ func statusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if asJSON {
+				_, err = cmd.OutOrStdout().Write(control.EncodeState(status))
+				return err
+			}
 			_, err = lipgloss.Fprintln(cmd.OutOrStdout(), renderStatus(status, time.Now()))
 			return err
 		},
 	}
+	command.Flags().BoolVar(&asJSON, "json", false, "print the state as a line of JSON")
 	addConfigFlag(command, &configFile)
 	return command
 }
