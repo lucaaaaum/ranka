@@ -26,6 +26,7 @@ let
     {
       inherit (cfg) node listen socket;
       state_dir = cfg.stateDir;
+      push_lock = cfg.pushLock;
       key_file = if cfg.systemd.enable then "/run/credentials/ranka.service/key" else cfg.keyFile;
       heartbeat_interval = cfg.heartbeatInterval;
       nodes = lib.mapAttrsToList (name: node: {
@@ -35,6 +36,7 @@ let
       }) cfg.nodes;
     }
     // lib.optionalAttrs (cfg.flake != null) { inherit (cfg) flake; }
+    // lib.optionalAttrs (cfg.repository != null) { inherit (cfg) repository; }
   );
 in
 {
@@ -96,8 +98,30 @@ in
       default = null;
       example = "github:machado/fleet";
       description = ''
-        The fleet's flake, which the builder needs. ranka never writes to it:
-        it keeps the updated lock in {option}`services.ranka.stateDir`.
+        The fleet's flake, which the builder needs.
+      '';
+    };
+
+    pushLock = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether the builder commits the updated `flake.lock` and pushes it to
+        the flake's repository, once every system is built. root on the builder
+        must be able to push to it. A flake that is not in a Git repository
+        keeps its lock, and the updated one stays in
+        {option}`services.ranka.stateDir`.
+      '';
+    };
+
+    repository = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://example.org/machado/fleet.git";
+      description = ''
+        Git URL the lock is pushed to. By default it comes from
+        {option}`services.ranka.flake`: `github:machado/fleet` is pushed to
+        `git@github.com:machado/fleet.git`.
       '';
     };
 
@@ -163,7 +187,7 @@ in
     stateDir = mkOption {
       type = types.str;
       default = "/var/lib/ranka";
-      description = "Directory where the builder keeps the updated lock.";
+      description = "Directory where the builder keeps the updated lock and a clone of the flake's repository.";
     };
 
     socket = mkOption {

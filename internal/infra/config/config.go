@@ -30,9 +30,12 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	// Flake is what the builder builds the fleet from, and empty on the others
 	// when they do not know it.
-	Flake    nix.Flake
-	StateDir string
-	Socket   string
+	Flake nix.Flake
+	// LockRepository is where the builder pushes the updated lock, and has no
+	// URL when it must not, or can't.
+	LockRepository nix.Repository
+	StateDir       string
+	Socket         string
 }
 
 type file struct {
@@ -41,6 +44,8 @@ type file struct {
 	Listen            string        `toml:"listen"`
 	HeartbeatInterval time.Duration `toml:"heartbeat_interval"`
 	Flake             string        `toml:"flake"`
+	PushLock          bool          `toml:"push_lock"`
+	Repository        string        `toml:"repository"`
 	StateDir          string        `toml:"state_dir"`
 	Socket            string        `toml:"socket"`
 	Nodes             []nodeEntry   `toml:"nodes"`
@@ -56,7 +61,7 @@ type nodeEntry struct {
 // Load reports everything wrong with the file at once, unknown keys included,
 // so a typo never passes for a default.
 func Load(path string) (Config, error) {
-	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, StateDir: DefaultStateDir, Socket: DefaultSocket}
+	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, PushLock: true, StateDir: DefaultStateDir, Socket: DefaultSocket}
 	metadata, err := toml.DecodeFile(path, &content)
 	if err != nil {
 		return Config{}, fmt.Errorf("failed to read the configuration: %w", err)
@@ -107,6 +112,7 @@ func Load(path string) (Config, error) {
 		Listen:            content.Listen,
 		HeartbeatInterval: content.HeartbeatInterval,
 		Flake:             flake,
+		LockRepository:    lockRepository(content, flake),
 		StateDir:          content.StateDir,
 		Socket:            content.Socket,
 	}, nil
@@ -126,4 +132,15 @@ func parseNode(entry nodeEntry) (fleet.Node, error) {
 		return fleet.Node{}, fmt.Errorf("node %q: %w", entry.Name, err)
 	}
 	return fleet.Node{Name: name, Address: entry.Address, PublicKey: key, Roles: roles}, nil
+}
+
+func lockRepository(content file, flake nix.Flake) nix.Repository {
+	if !content.PushLock {
+		return nix.Repository{}
+	}
+	repository, _ := flake.Repository()
+	if content.Repository != "" {
+		repository.URL = content.Repository
+	}
+	return repository
 }

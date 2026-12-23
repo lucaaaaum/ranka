@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ranka/internal/domain/nix"
 )
 
 const nodes = `
@@ -76,6 +78,22 @@ roles = ["emperor"]
 	} {
 		if _, err := Load(path); err == nil {
 			t.Errorf("%s: Load gave no error", name)
+		}
+	}
+}
+
+func TestLockRepository(t *testing.T) {
+	const github = "flake = \"github:machado/fleet/main\"\n"
+	for settings, want := range map[string]nix.Repository{
+		"":                             {},
+		"flake = \"/fleet\"\n":         {},
+		github:                         {URL: "git@github.com:machado/fleet.git", Branch: "main"},
+		github + "push_lock = false\n": {},
+		github + "repository = \"ssh://machado\"\n": {URL: "ssh://machado", Branch: "main"},
+	} {
+		got, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\n"+settings+nodes))
+		if err != nil || got.LockRepository != want {
+			t.Errorf("with %q, the lock goes to %+v, %v, want %+v", settings, got.LockRepository, err, want)
 		}
 	}
 }
