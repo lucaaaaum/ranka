@@ -3,6 +3,7 @@ package nix
 import (
 	"context"
 	"fmt"
+	"io"
 	"regexp"
 )
 
@@ -25,7 +26,12 @@ type StoreService interface {
 	// Sign signs with the private key in keyFile, so nodes that trust the key
 	// accept the path.
 	Sign(ctx context.Context, path StorePath, keyFile string) error
-	Copy(ctx context.Context, path StorePath, to Host) error
+	// Send adds the path to another machine's store, which must Receive every
+	// stream open gives. Only what is missing there is sent.
+	Send(ctx context.Context, path StorePath, open func(context.Context) (io.ReadWriteCloser, error)) error
+	// Receive gives whoever is on the other side of the stream full control of
+	// this machine's store, until the stream ends.
+	Receive(ctx context.Context, stream io.ReadWriteCloser) error
 }
 
 // SystemService changes the system the local machine runs.

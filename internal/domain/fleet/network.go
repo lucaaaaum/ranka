@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"io"
 )
 
 // ErrUnreachable tells that a node is not in touch at the moment.
@@ -15,6 +16,9 @@ type Network interface {
 	// Send reports no error once the message is on its way, which does not
 	// mean that the node received it.
 	Send(to NodeId, message []byte) error
+	// Open starts a stream to the node, for what is too big for messages. The
+	// caller closes it.
+	Open(ctx context.Context, to NodeId) (io.ReadWriteCloser, error)
 }
 
 // Listener hears what happens in the network. What concerns one node comes in
@@ -24,4 +28,7 @@ type Listener interface {
 	Joined(node NodeId)
 	Received(from NodeId, message []byte)
 	Left(node NodeId)
+	// Opened is heard apart from everything else, and may last as long as the
+	// stream, which is closed when it returns or ctx ends.
+	Opened(ctx context.Context, from NodeId, stream io.ReadWriteCloser)
 }

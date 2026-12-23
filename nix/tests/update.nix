@@ -2,8 +2,6 @@ self:
 { pkgs, ... }:
 
 let
-  sshKeys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
-
   # Its systems only pretend to be NixOS ones, since a real one is too much to
   # build without a network. They restart ranka, as a real switch may.
   fleet = pkgs.runCommand "fleet" { } ''
@@ -27,24 +25,20 @@ let
     # There is no network to wait for a cache on.
     nix.settings.substituters = pkgs.lib.mkForce [ ];
     environment.systemPackages = [ pkgs.gitMinimal ];
-    services.openssh.enable = true;
-    users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
-    programs.ssh.extraConfig = "StrictHostKeyChecking accept-new";
     services.ranka = {
       enable = true;
       keyFile = "/etc/ranka-key";
-      openFirewall = true;
       heartbeatInterval = "1s";
       flake = "git+file:///root/fleet.git?ref=main";
       nodes = {
         ada = {
           address = "ada:7265";
-          publicKey = "jJZs/lEciyDu3AZKiQZmlRlzbkGWTlSAQr6dADaTZn8=";
+          publicKey = "ursgmCnjVTB3iR62TFYVH58ZrHsbYIXjB5brRSkugwU=";
           roles = [ "builder" ];
         };
         machado = {
           address = "machado:7265";
-          publicKey = "ursgmCnjVTB3iR62TFYVH58ZrHsbYIXjB5brRSkugwU=";
+          publicKey = "jJZs/lEciyDu3AZKiQZmlRlzbkGWTlSAQr6dADaTZn8=";
         };
       };
     };
@@ -55,11 +49,14 @@ pkgs.testers.runNixOSTest {
 
   nodes = {
     ada = {
-      imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIGk+yGtFx5Be7ft5Abxe8cS32nGB09e+fXTrt5gVLZ/j") ];
+      imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIKmx8UumoyTvQZ5vw6LRWD602NG1Iqx26K2oyyxBfwsa") ];
+      services.ranka.openFirewall = true;
       virtualisation.writableStore = true;
     };
+    # Its firewall stays closed, so the builder can only reach it because
+    # machado, whose id is the lowest, is the one that dials.
     machado = {
-      imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIKmx8UumoyTvQZ5vw6LRWD602NG1Iqx26K2oyyxBfwsa") ];
+      imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIGk+yGtFx5Be7ft5Abxe8cS32nGB09e+fXTrt5gVLZ/j") ];
       virtualisation.writableStore = true;
     };
   };
@@ -67,8 +64,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     start_all()
     ada.succeed(
-        "mkdir --parents /root/.ssh /root/motto",
-        "install --mode 600 ${sshKeys.snakeOilPrivateKey} /root/.ssh/id_ecdsa",
+        "mkdir --parents /root/motto",
         "cp --recursive --no-preserve=mode ${fleet} /root/fleet",
         "chmod +x /root/fleet/tools/busybox",
         "git -C /root/fleet init --quiet --initial-branch main",
@@ -78,9 +74,9 @@ pkgs.testers.runNixOSTest {
         "echo '{ outputs = _: { text = \"one\"; }; }' > /root/motto/flake.nix",
     )
     for machine in (ada, machado):
-        machine.wait_for_unit("sshd.service")
         machine.wait_until_succeeds("journalctl --unit ranka | grep 'A node joined'", timeout=60)
 
+    ada.fail("timeout 3 bash -c '< /dev/tcp/machado/7265'")
     machado.fail("runuser --user nobody -- ranka update")
     machado.succeed("ranka update")
 

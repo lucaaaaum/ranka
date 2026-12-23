@@ -96,7 +96,7 @@
 
 ### Distribution
 
-- [x] The builder sends each node its built system directly (`nix copy --to ssh://`), with no binary cache.
+- [x] The builder sends each node its built system directly, through ranka's own network, without SSH and with no binary cache.
 - [x] Each node activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`).
 - [ ] Each node checks the round before it activates, then records it.
 - [ ] Whoever ordered the update learns how it went on every node.

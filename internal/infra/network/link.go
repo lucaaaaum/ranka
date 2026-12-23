@@ -1,6 +1,7 @@
 package network
 
 import (
+	"net"
 	"sync"
 
 	"ranka/internal/domain/fleet"
@@ -13,6 +14,8 @@ type link struct {
 	// turn keeps a connection from being heard before the previous one is
 	// done, so the listener never hears a node join twice in a row.
 	turn sync.Mutex
+	// requested brings the streams the other node dials because this one asked.
+	requested chan net.Conn
 
 	mutex  sync.Mutex
 	latest *connection

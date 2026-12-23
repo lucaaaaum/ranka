@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 
@@ -136,7 +137,8 @@ func (u *Updater) distribute(ctx context.Context, built []systems.System) {
 
 func (u *Updater) deliver(ctx context.Context, node fleet.Node, system nix.StorePath) error {
 	log.Info("Sending the system...", "node", node.Name)
-	if err := u.store.Copy(ctx, system, node.Name); err != nil {
+	open := func(ctx context.Context) (io.ReadWriteCloser, error) { return u.network.Open(ctx, node.Id()) }
+	if err := u.store.Send(ctx, system, open); err != nil {
 		return err
 	}
 	if err := u.network.Send(node.Id(), message{Kind: kindActivate, System: system}.encode()); err != nil {
@@ -215,4 +217,15 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 	}
 	u.received <- received.System
 	return nil
+}
+
+// Serve lets the builder add systems to this machine's store.
+func (u *Updater) Serve(ctx context.Context, from fleet.Node, stream io.ReadWriteCloser) {
+	if builder, _ := u.members.Builder(); builder.Id() != from.Id() {
+		log.Warn("Refused a stream, since only the builder sends systems", "node", from.Name)
+		return
+	}
+	if err := u.store.Receive(ctx, stream); err != nil {
+		log.Error("Failed to receive from the builder", "err", err)
+	}
 }

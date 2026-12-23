@@ -20,6 +20,8 @@ const (
 	minReconnectDelay = 100 * time.Millisecond
 	maxReconnectDelay = 30 * time.Second
 	acceptRetryDelay  = time.Second
+	// streamTimeout leaves room for a node that dials slowly.
+	streamTimeout = 2 * handshakeTimeout
 	// missedHeartbeats is how many intervals of silence mean a lost node: one
 	// late heartbeat is no reason to drop it.
 	missedHeartbeats = 3
@@ -36,6 +38,7 @@ type Network struct {
 	self        fleet.NodeId
 	links       map[fleet.NodeId]*link
 	heartbeat   time.Duration
+	streams     sync.WaitGroup
 }
 
 // New takes over server, which Run closes.
@@ -46,7 +49,7 @@ func New(server net.Listener, key ed25519.PrivateKey, others []fleet.Node, heart
 	}
 	links := map[fleet.NodeId]*link{}
 	for _, node := range others {
-		links[node.Id()] = &link{node: node}
+		links[node.Id()] = &link{node: node, requested: make(chan net.Conn)}
 	}
 	return &Network{
 		server:      server,
@@ -58,6 +61,7 @@ func New(server net.Listener, key ed25519.PrivateKey, others []fleet.Node, heart
 }
 
 func (n *Network) Run(ctx context.Context, listener fleet.Listener) error {
+	defer n.streams.Wait()
 	var tasks sync.WaitGroup
 	defer tasks.Wait()
 	ctx, cancel := context.WithCancel(ctx)
@@ -106,16 +110,24 @@ func (n *Network) keepDialing(ctx context.Context, link *link, listener fleet.Li
 
 // dial tells whether the node joined before the connection ended.
 func (n *Network) dial(ctx context.Context, link *link, listener fleet.Listener) (bool, error) {
-	dialer := net.Dialer{Timeout: handshakeTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", link.node.Address)
+	conn, err := n.dialSecured(ctx, link, protocol)
 	if err != nil {
 		return false, err
 	}
-	secured := tls.Client(conn, tlsConfig(n.certificate, func(id fleet.NodeId) bool { return id == link.node.Id() }))
-	if err := handshake(ctx, secured); err != nil {
-		return false, err
+	return n.serve(ctx, link, conn, listener)
+}
+
+func (n *Network) dialSecured(ctx context.Context, link *link, protocol string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: handshakeTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", link.node.Address)
+	if err != nil {
+		return nil, err
 	}
-	return n.serve(ctx, link, secured, listener)
+	secured := tls.Client(conn, tlsConfig(n.certificate, func(id fleet.NodeId) bool { return id == link.node.Id() }, protocol))
+	if err := handshake(ctx, secured); err != nil {
+		return nil, err
+	}
+	return secured, nil
 }
 
 // handshake closes the connection when it fails.
@@ -160,8 +172,11 @@ func (n *Network) serve(ctx context.Context, link *link, conn net.Conn, listener
 		if err != nil {
 			return true, err
 		}
-		if kind == kindMessage {
+		switch kind {
+		case kindMessage:
 			listener.Received(id, message)
+		case kindStreamRequest:
+			n.streams.Go(func() { n.answerRequest(ctx, link, listener) })
 		}
 	}
 }
@@ -174,14 +189,22 @@ func wait(ctx context.Context, delay time.Duration) {
 }
 
 func (n *Network) answer(ctx context.Context, conn net.Conn, listener fleet.Listener) {
-	secured := tls.Server(conn, tlsConfig(n.certificate, func(id fleet.NodeId) bool { return n.links[id] != nil }))
+	secured := tls.Server(conn, tlsConfig(n.certificate, func(id fleet.NodeId) bool { return n.links[id] != nil }, protocol, protocolOpen, protocolRequested))
 	if err := handshake(ctx, secured); err != nil {
 		log.Warn("Refused a connection", "from", conn.RemoteAddr(), "err", err)
 		return
 	}
-	link := n.links[peerId(secured.ConnectionState())]
-	_, err := n.serve(ctx, link, secured, listener)
-	log.Debug("A connection ended", "node", link.node.Name, "err", err)
+	state := secured.ConnectionState()
+	link := n.links[peerId(state)]
+	switch state.NegotiatedProtocol {
+	case protocolOpen:
+		hear(ctx, link, secured, listener)
+	case protocolRequested:
+		deliver(ctx, link, secured)
+	default:
+		_, err := n.serve(ctx, link, secured, listener)
+		log.Debug("A connection ended", "node", link.node.Name, "err", err)
+	}
 }
 
 func (n *Network) Send(to fleet.NodeId, message []byte) error {

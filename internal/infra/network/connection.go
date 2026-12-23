@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	kindHeartbeat byte = 1
-	kindMessage   byte = 2
+	kindHeartbeat     byte = 1
+	kindMessage       byte = 2
+	kindStreamRequest byte = 3
 
 	headerSize = 5
 	// maxMessageSize bounds the memory a node can make another one use.
