@@ -22,6 +22,7 @@ This file holds what applies to every change. The rest lives in an `AGENTS.md` i
 | File | What it holds |
 |---|---|
 | `cmd/ranka/AGENTS.md` | The program: its commands, how `main` and `run` are shaped, and what the tests cover. |
+| `internal/AGENTS.md` | The DDD layers, and how the code reaches Nix. |
 | `nix/AGENTS.md` | The flake's shells, its package and its pinned inputs. |
 | `.agents/skills/release/SKILL.md` | Branches, versions, CI and the release workflow. |
 
@@ -35,6 +36,7 @@ The dev environment is a Nix flake loaded through direnv (`use flake`); `nix/AGE
 go run ./cmd/ranka help
 go build ./...
 go vet ./...
+go mod tidy && go mod vendor       # after changing a dependency; vendor/ is committed
 go test ./...
 .github/scripts/coverage.sh       # run the tests and measure the coverage (--require fails below the minimum)
 nix build .#ranka                  # build the static ranka binary into result/

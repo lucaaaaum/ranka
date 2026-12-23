@@ -4,9 +4,60 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 ## Program
 
-`cmd/ranka` is the whole program so far: a CLI with no dependencies outside the standard library. `main` passes the arguments to `run` and exits with the status `exitCode` gives for its error. `run` answers two commands, `version` and `help`; with no command it prints the usage and fails, and an unknown command fails.
+`cmd/ranka` is a CLI built with cobra and fang, which styles the help and the errors. `main` passes the arguments, the outputs and the function that runs programs to `run`, and exits with the status `exitCode` gives for its error. `run` wires the services to the commands and stops them on SIGINT or SIGTERM. With no command ranka prints the help; an unknown command fails. Logs go to stderr through charmbracelet's log, so stdout holds only a command's result.
 
 `ranka version` prints the version set at build time (`-X main.version=…`, which the Nix package sets to `dev`, or to the version on release tags), and otherwise the module version Go records.
+
+`ranka build [flake]` builds the system of every host the flake declares, one at a time, on the local machine, and prints each host with its store path. It stops at the first that fails. It sends and activates nothing, and does not touch `flake.lock`.
+
+`ranka keygen <file>` writes a new Ed25519 private key, readable only by its owner, and prints the public key the fleet declares. It never replaces a file.
+
+`ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. So far it only logs those that join and leave.
+
+## Layers
+
+`internal/` follows DDD, as in lum: `domain` holds value objects and contracts, `application` the use cases, and `infra` the implementations that talk to the outside world.
+
+## Nix
+
+`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (update the lock, list the hosts, build a host's system), `StoreService` (sign a path and copy it to a host, along with everything it depends on) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
+
+`internal/infra/nix` fulfills all three with the Nix CLI, and is the only package that runs it. Nix's progress and errors go straight to stderr. When its context ends, a running program gets SIGTERM and ten seconds to stop.
+
+Only listing and building are used so far, by `ranka build`; updating the lock, signing, copying and activating wait for the update.
+
+## Configuration
+
+`ranka node` reads a TOML file, `/etc/ranka/ranka.toml` unless `--config` gives another. Unknown keys and invalid values stop it, all reported at once.
+
+```toml
+node = "ada"                     # this machine, one of the nodes below
+key_file = "/run/secrets/ranka"  # its private key, in PKCS #8 PEM
+listen = ":7265"                 # default
+heartbeat_interval = "15s"       # default, at least 1s; the same in the whole fleet
+
+[[nodes]]
+name = "ada"                     # its host in nixosConfigurations
+address = "ada.example.org:7265"
+public_key = "…"                 # what ranka keygen printed
+
+[[nodes]]
+name = "machado"
+address = "machado.example.org:7265"
+public_key = "…"
+```
+
+A node's id is the SHA-256 of its public key.
+
+## Network
+
+`internal/domain/fleet` states what ranka needs from the network as the `Network` contract: run, send a message to a node, and tell a `Listener` when a node joins, sends a message or leaves. What concerns one node is told in order. `internal/infra/network` fulfills it with one TCP connection kept open between every two nodes.
+
+- **Who dials:** of two nodes, the one with the lowest id, so they never open two connections to each other. It must be able to reach the other's address. It tries again after 100 ms, then twice as long each time, up to 30 s.
+- **Security:** TLS 1.3 on both sides. Each node presents a certificate made from its key, and accepts only the keys the fleet declares; certificate authorities, names and dates play no part. The protocol's version (`ranka/1`) is negotiated in the handshake, so nodes that could not understand each other don't connect.
+- **Heartbeats:** each side sends one every interval. A connection silent for three intervals is closed, and its node has left; this is how a node that lost power is noticed.
+- **Replacement:** a new connection from a node closes the previous one, which a node that restarted may have left open on the other side.
+- **Messages:** up to 1 MiB each. Sending does not confirm that the message arrived.
 
 ## Packaging and releases
 

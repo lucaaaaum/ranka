@@ -6,7 +6,7 @@ ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` 
 
 ## Status
 
-ranka is starting out. The `release/v0.1.0` branch holds the project's foundations: the flake, CI, the release workflow and a CLI that only answers `ranka version` and `ranka help`. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
+ranka is starting out. The `release/v0.1.0` branch holds the project's foundations: the flake, CI, the release workflow and a CLI that, besides `ranka version` and `ranka help`, has `ranka build`, which builds the system of every host of a flake on the local machine, `ranka keygen`, which creates a node's key pair, and `ranka node`, which keeps the nodes in touch with each other. No update goes through the network yet. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
 
 ## How it will work
 
