@@ -1,0 +1,12 @@
+---
+name: release
+description: "How ranka's branches, versions, CI and releases work (Git Flow without develop: release/vX.Y.Z and hotfix/vX.Y.Z into main, support/vN). Use when choosing a branch or a PR's base, preparing a release or hotfix, or changing .github/workflows or .github/scripts."
+---
+
+# Branches and releases
+
+The repository follows Git Flow without a `develop` branch. Work for a version gathers in `release/vX.Y.Z`, branched from `main`, through ordinary PRs; urgent fixes go in `hotfix/vX.Y.Z`, branched from `main`. `main` only takes those two kinds of branch, and every merge into it is a release. From 1.0 on, a major that still needs fixes after the next one is out gets a `support/vN` branch, cut from the parent of its latest tag (the merge commit, so the branch stays `dev`), which only takes `hotfix/vN.Y.Z` branches created from it; 0.x gets none. Never bump a version by hand: the branch name is the version.
+
+- `.github/scripts/release-version.sh` holds the release rules: `main` takes `release/` and `hotfix/` branches of a version greater than every tag, `support/vN` (N ≥ 1) only `hotfix/vN.Y.Z` of a version greater than every `vN.*` tag. It prints the version, the previous tag of the line (where release notes start) and whether the release is the latest, as step outputs.
+- `.github/workflows/ci.yml` runs on every PR: `nix build .#ranka` on `x86_64-linux` and `aarch64-linux` (so a release never builds a system for the first time after its tag is out) the tests in virtual machines (`nix build .#checks.x86_64-linux.nixos-module` and `.update`) and the tests through `nix develop .#ci --command .github/scripts/coverage.sh --require`, which requires the minimum coverage, all skipped when the PR only changes Markdown files at the root, and, for PRs into `main` or `support/vN`, the release rules. The skips happen inside the jobs, not through `paths-ignore`, so the checks a ruleset requires are always reported.
+- `.github/workflows/release.yml` runs when such a PR is merged: it requires the minimum coverage of the merged commit, checks the release rules again, commits the version into `nix/packages/ranka/default.nix` on a commit of its own, off the merged branch, tags that commit `vX.Y.Z` (so a flake pinned to the tag builds that version, while the branch stays `dev`), builds the static binary for `x86_64-linux` and `aarch64-linux`, and publishes the GitHub release with them and notes generated from the PRs merged since the line's previous tag, marked as the latest release only when it went into `main`.

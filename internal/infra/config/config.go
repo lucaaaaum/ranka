@@ -1,0 +1,146 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"ranka/internal/domain/fleet"
+	"ranka/internal/domain/nix"
+)
+
+const (
+	DefaultListen            = ":7265"
+	DefaultStateDir          = "/var/lib/ranka"
+	DefaultSocket            = "/run/ranka/ranka.sock"
+	DefaultHeartbeatInterval = 15 * time.Second
+	minHeartbeatInterval     = time.Second
+)
+
+// Config is what a machine knows of the fleet and of its own place in it.
+type Config struct {
+	Self              fleet.Node
+	Fleet             fleet.Fleet
+	KeyFile           string
+	Listen            string
+	HeartbeatInterval time.Duration
+	// Flake is what the builder builds the fleet from, and empty on the others
+	// when they do not know it.
+	Flake nix.Flake
+	// LockRepository is where the builder pushes the updated lock, and has no
+	// URL when it must not, or can't.
+	LockRepository nix.Repository
+	StateDir       string
+	Socket         string
+}
+
+type file struct {
+	Node              string        `toml:"node"`
+	KeyFile           string        `toml:"key_file"`
+	Listen            string        `toml:"listen"`
+	HeartbeatInterval time.Duration `toml:"heartbeat_interval"`
+	Flake             string        `toml:"flake"`
+	PushLock          bool          `toml:"push_lock"`
+	Repository        string        `toml:"repository"`
+	StateDir          string        `toml:"state_dir"`
+	Socket            string        `toml:"socket"`
+	Nodes             []nodeEntry   `toml:"nodes"`
+}
+
+type nodeEntry struct {
+	Name      string   `toml:"name"`
+	Address   string   `toml:"address"`
+	PublicKey string   `toml:"public_key"`
+	Roles     []string `toml:"roles"`
+}
+
+// Load reports everything wrong with the file at once, unknown keys included,
+// so a typo never passes for a default.
+func Load(path string) (Config, error) {
+	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, PushLock: true, StateDir: DefaultStateDir, Socket: DefaultSocket}
+	metadata, err := toml.DecodeFile(path, &content)
+	if err != nil {
+		return Config{}, fmt.Errorf("failed to read the configuration: %w", err)
+	}
+
+	var errs []error
+	for _, key := range metadata.Undecoded() {
+		errs = append(errs, fmt.Errorf("unknown key %s", key))
+	}
+	if content.KeyFile == "" {
+		errs = append(errs, errors.New("key_file is missing"))
+	}
+	if content.HeartbeatInterval < minHeartbeatInterval {
+		errs = append(errs, fmt.Errorf("heartbeat_interval must be at least %s", minHeartbeatInterval))
+	}
+	nodes := make([]fleet.Node, 0, len(content.Nodes))
+	for _, entry := range content.Nodes {
+		node, err := parseNode(entry)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		nodes = append(nodes, node)
+	}
+	members, err := fleet.NewFleet(nodes)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	self, found := members.Named(nix.Host(content.Node))
+	if len(errs) == 0 && !found {
+		errs = append(errs, fmt.Errorf("node %q is not in nodes", content.Node))
+	}
+	var flake nix.Flake
+	if content.Flake != "" {
+		if flake, err = nix.ParseFlake(content.Flake); err != nil {
+			errs = append(errs, err)
+		}
+	} else if slices.Contains(self.Roles, fleet.Builder) {
+		errs = append(errs, errors.New("flake is missing, and this node is the builder"))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, fmt.Errorf("invalid configuration in %s:\n%w", path, err)
+	}
+	return Config{
+		Self:              self,
+		Fleet:             members,
+		KeyFile:           content.KeyFile,
+		Listen:            content.Listen,
+		HeartbeatInterval: content.HeartbeatInterval,
+		Flake:             flake,
+		LockRepository:    lockRepository(content, flake),
+		StateDir:          content.StateDir,
+		Socket:            content.Socket,
+	}, nil
+}
+
+func parseNode(entry nodeEntry) (fleet.Node, error) {
+	name, nameErr := nix.ParseHost(entry.Name)
+	key, keyErr := fleet.ParsePublicKey(entry.PublicKey)
+	_, _, addressErr := net.SplitHostPort(entry.Address)
+	roles := make([]fleet.Role, 0, len(entry.Roles))
+	var roleErrs []error
+	for _, name := range entry.Roles {
+		role, err := fleet.ParseRole(name)
+		roles, roleErrs = append(roles, role), append(roleErrs, err)
+	}
+	if err := errors.Join(nameErr, keyErr, addressErr, errors.Join(roleErrs...)); err != nil {
+		return fleet.Node{}, fmt.Errorf("node %q: %w", entry.Name, err)
+	}
+	return fleet.Node{Name: name, Address: entry.Address, PublicKey: key, Roles: roles}, nil
+}
+
+func lockRepository(content file, flake nix.Flake) nix.Repository {
+	if !content.PushLock {
+		return nix.Repository{}
+	}
+	repository, _ := flake.Repository()
+	if content.Repository != "" {
+		repository.URL = content.Repository
+	}
+	return repository
+}

@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main, 'support/v*']
+
+permissions:
+  contents: write
+
+jobs:
+  # The pull request's own check already requires the coverage; checking the
+  # merged commit again keeps a release from shipping under it even when that
+  # check was bypassed.
+  coverage:
+    name: Coverage
+    if: github.event.pull_request.merged && (startsWith(github.head_ref, 'release/v') || startsWith(github.head_ref, 'hotfix/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - uses: cachix/install-nix-action@v31
+      - name: Require the release's minimum coverage
+        run: nix develop .#ci --command .github/scripts/coverage.sh --require
+
+  tag:
+    name: Tag
+    needs: coverage
+    if: github.event.pull_request.merged && (startsWith(github.head_ref, 'release/v') || startsWith(github.head_ref, 'hotfix/v'))
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.version.outputs.previous }}
+      latest: ${{ steps.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - id: version
+        name: Read the version from the branch name
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: .github/scripts/release-version.sh "$BASE_REF" "$HEAD_REF" >> "$GITHUB_OUTPUT"
+      # The tag points to a commit of its own, off the merged branch, that writes
+      # the version into the Nix package, so a flake pinned to the tag builds it.
+      - name: Tag the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sed -i -E "s/^  version = \".*\";$/  version = \"${VERSION#v}\";/" nix/packages/ranka/default.nix
+          grep -q "^  version = \"${VERSION#v}\";$" nix/packages/ranka/default.nix
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --all --message "Releasing ranka $VERSION"
+          git tag --annotate "$VERSION" --message "ranka $VERSION"
+          git push origin "refs/tags/$VERSION"
+
+  build:
+    name: Build ${{ matrix.system }}
+    needs: tag
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.tag.outputs.version }}
+      - uses: cachix/install-nix-action@v31
+      - name: Build
+        run: nix build .#ranka --print-build-logs
+      - name: Name the binary after its version and system
+        run: cp result/bin/ranka "ranka-${{ needs.tag.outputs.version }}-${{ matrix.system }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ranka-${{ matrix.system }}
+          path: ranka-${{ needs.tag.outputs.version }}-${{ matrix.system }}
+
+  release:
+    name: Release
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.tag.outputs.version }}
+          PREVIOUS: ${{ needs.tag.outputs.previous }}
+          LATEST: ${{ needs.tag.outputs.latest }}
+        run: |
+          gh release create "$VERSION" binaries/* \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "ranka $VERSION" \
+            --latest="$LATEST" \
+            --generate-notes ${PREVIOUS:+--notes-start-tag "$PREVIOUS"}
