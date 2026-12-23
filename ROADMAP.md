@@ -17,6 +17,12 @@
 ### Program
 
 - [x] `ranka version` and `ranka help`.
+- [x] CLI on fang and logs on charmbracelet's log.
+- [x] DDD layers (`domain`, `application`, `infra`).
+- [x] Nix behind domain contracts: lock, hosts, build, sign, copy and activate.
+- [x] `ranka node`: runs the machine's node.
+- [x] `ranka keygen`: creates a node's key pair.
+- [x] `ranka build`: builds every host's system on the local machine.
 
 ## Fleet
 
@@ -38,8 +44,9 @@
 
 ### Connections
 
-- [ ] Every node keeps in touch with the other nodes.
-- [ ] Decide: a connection kept open, or a ping every few seconds.
+- [x] Every node keeps in touch with the other nodes, on a connection kept open with heartbeats.
+- [x] Setting: the interval between heartbeats.
+- [ ] Setting: a ping every few seconds instead of a connection kept open, for the whole fleet.
 
 ### Node order
 
@@ -92,7 +99,8 @@
 
 ## Security
 
-- [ ] A key pair per node, always required.
+- [x] A key pair per node, always required.
+- [x] Connections between nodes encrypted, and accepted only from the keys the fleet declares.
 - [ ] Every order is signed by a king, and a node acts on it only when the signature belongs to a king of the fleet.
 - [ ] The builder signs what it builds (`nix store sign`), and every node lists the builders' keys in `trusted-public-keys`.
 - [ ] Secrets through sops-nix, decrypted only on the node that uses them.

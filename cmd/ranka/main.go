@@ -1,49 +1,41 @@
 package main
 
 import (
-	"errors"
-	"fmt"
+	"context"
 	"io"
 	"os"
 	"runtime/debug"
+	"syscall"
+
+	"charm.land/fang/v2"
+	"github.com/spf13/cobra"
+
+	"ranka/internal/infra/nix"
 )
 
-const usage = `ranka keeps a fleet of NixOS hosts on the same flake.lock.
-
-Usage:
-  ranka <command>
-
-Commands:
-  version   print the version of ranka
-  help      print this message
-`
-
 func main() {
-	os.Exit(exitCode(run(os.Args[1:], os.Stdout), os.Stderr))
+	os.Exit(exitCode(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, nix.NewCommand(os.Stderr))))
 }
 
-// exitCode reports err, if any, and gives the status the process exits with.
-func exitCode(err error, stderr io.Writer) int {
-	if err == nil {
-		return 0
+// exitCode leaves the error out, since fang already reports it.
+func exitCode(err error) int {
+	if err != nil {
+		return 1
 	}
-	fmt.Fprintln(stderr, "ranka:", err)
-	return 1
+	return 0
 }
 
-// run carries out the command args name and writes its output to stdout.
-func run(args []string, stdout io.Writer) error {
-	if len(args) == 0 {
-		fmt.Fprint(stdout, usage)
-		return errors.New("missing command")
+// run carries out the command args name until it ends, ctx does, or the
+// process receives SIGINT or SIGTERM.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, command nix.Command) error {
+	version := buildVersion(debug.ReadBuildInfo)
+	root := &cobra.Command{
+		Use:   "ranka",
+		Short: "Keep a fleet of NixOS hosts on the same flake.lock",
 	}
-	switch args[0] {
-	case "version":
-		fmt.Fprintln(stdout, buildVersion(debug.ReadBuildInfo))
-	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usage)
-	default:
-		return fmt.Errorf("unknown command %q, see ranka help", args[0])
-	}
-	return nil
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.AddCommand(buildCommand(nix.NewService(command)), nodeCommand(), keygenCommand(), versionCommand(version))
+	return fang.Execute(ctx, root, fang.WithVersion(version), fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM))
 }
