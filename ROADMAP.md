@@ -50,6 +50,7 @@
 - [x] Every node keeps in touch with the other nodes, on a connection kept open with heartbeats.
 - [x] Setting: the interval between heartbeats.
 - [ ] Setting: a ping every few seconds instead of a connection kept open, for the whole fleet.
+- [ ] `ranka status`: shows the state of the network and the connections of the node it runs on.
 
 ### Node order
 
@@ -85,7 +86,10 @@
 
 ### Build
 
-- [x] The builder updates the lock, one per update, without writing to the flake.
+- [x] The builder updates the lock, one per update.
+- [x] The builder commits and pushes the updated lock to the flake's repository.
+- [x] Setting: not pushing the lock, or pushing it to another URL.
+- [ ] Setting: the author and the message of the lock's commit.
 - [x] The builder builds every `nixosConfigurations.<host>`.
 - [ ] Decide: several builders, one per architecture or in parallel.
 - [ ] Decide: how ranka picks the builder (scores from the time real builds took, plus the hardware and architectures each node announces).

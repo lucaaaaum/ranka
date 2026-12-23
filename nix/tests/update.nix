@@ -26,6 +26,7 @@ let
     };
     # There is no network to wait for a cache on.
     nix.settings.substituters = pkgs.lib.mkForce [ ];
+    environment.systemPackages = [ pkgs.gitMinimal ];
     services.openssh.enable = true;
     users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
     programs.ssh.extraConfig = "StrictHostKeyChecking accept-new";
@@ -34,7 +35,7 @@ let
       keyFile = "/etc/ranka-key";
       openFirewall = true;
       heartbeatInterval = "1s";
-      flake = "path:/root/fleet";
+      flake = "git+file:///root/fleet.git?ref=main";
       nodes = {
         ada = {
           address = "ada:7265";
@@ -70,6 +71,10 @@ pkgs.testers.runNixOSTest {
         "install --mode 600 ${sshKeys.snakeOilPrivateKey} /root/.ssh/id_ecdsa",
         "cp --recursive --no-preserve=mode ${fleet} /root/fleet",
         "chmod +x /root/fleet/tools/busybox",
+        "git -C /root/fleet init --quiet --initial-branch main",
+        "git -C /root/fleet add .",
+        "git -C /root/fleet -c user.name=Machado -c user.email=machado@localhost commit --quiet --message Fleet",
+        "git clone --quiet --bare /root/fleet /root/fleet.git",
         "echo '{ outputs = _: { text = \"one\"; }; }' > /root/motto/flake.nix",
     )
     for machine in (ada, machado):
@@ -83,8 +88,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("test -e /switched", timeout=120)
         machine.succeed(f"grep '^{name} one$' /nix/var/nix/profiles/system/motto")
         machine.wait_for_unit("ranka.service")
-    ada.succeed("test -e /var/lib/ranka/flake.lock")
-    ada.fail("test -e /root/fleet/flake.lock")
+    ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
+    ada.succeed("test $(git -C /root/fleet.git rev-list --count main) = 2")
 
     ada.succeed("echo '{ outputs = _: { text = \"two\"; }; }' > /root/motto/flake.nix")
     ada.wait_until_succeeds(
@@ -95,5 +100,7 @@ pkgs.testers.runNixOSTest {
     ada.succeed("systemctl start ranka-update.service")
     for name, machine in (("ada", ada), ("machado", machado)):
         machine.wait_until_succeeds(f"grep '^{name} two$' /nix/var/nix/profiles/system/motto", timeout=120)
+    ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
+    ada.succeed("test \"$(git -C /root/fleet.git log --format=%an main)\" = \"$(printf 'ranka\\nranka\\nMachado')\"")
   '';
 }

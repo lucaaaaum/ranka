@@ -40,6 +40,8 @@ key_file = "/run/secrets/ranka"  # its private key, in PKCS #8 PEM
 listen = ":7265"                 # default
 heartbeat_interval = "15s"       # default, at least 1s; the same in the whole fleet
 flake = "github:machado/fleet"   # what the fleet is built from; only the builder needs it
+push_lock = true                 # default; commit the updated lock to the flake's repository
+repository = "https://…"         # where to push it; by default, taken from flake
 state_dir = "/var/lib/ranka"     # default
 socket = "/run/ranka/ranka.sock" # default; where ranka update reaches the node
 
@@ -63,12 +65,15 @@ A node's id is the SHA-256 of its public key.
 
 1. `ranka update` reaches the machine's node through a Unix socket (`internal/infra/control`), which only root can write to. Any node takes the order.
 2. The node passes it on to the builder through the network, or carries it out when it is the builder. Without a builder, or with it unreachable, the order fails. A builder already updating drops it.
-3. The builder writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory. The flake itself is never written to, so it can be remote; its own lock goes stale.
-4. The builder builds every `nixosConfigurations.<host>` with that lock. If one fails, no node gets anything.
-5. The builder copies each node its system with `nix copy --to ssh://<host>`, all at once, then tells it to switch. A node out of reach is left behind until the next update, without stopping the others. root on the builder must be able to log in as root to every node by its name, with the host key already known.
-6. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
+3. The builder writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory, after cloning the flake's repository.
+4. The builder builds every `nixosConfigurations.<host>` with that lock. If one fails, no node gets anything and the repository keeps its lock.
+5. The builder commits the lock to the repository and pushes it, if it changed. It never forces: when someone pushed during the build, the push is refused and the next update tries again. Failing to clone or push is logged, and the update goes on.
+6. The builder copies each node its system with `nix copy --to ssh://<host>`, all at once, then tells it to switch. A node out of reach is left behind until the next update, without stopping the others. root on the builder must be able to log in as root to every node by its name, with the host key already known.
+7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
 
 How each node fared is only in its own logs.
+
+The repository comes from the flake's reference: `github:machado/fleet` is pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and its lock is not pushed. `internal/infra/git` fulfills the `LockRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
 ## NixOS module
 
@@ -95,7 +100,7 @@ services.ranka = {
 };
 ```
 
-`node`, `listen`, `heartbeatInterval`, `stateDir`, `socket` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key or a key file in the Nix store fails the evaluation.
+`node`, `listen`, `heartbeatInterval`, `pushLock`, `repository`, `stateDir`, `socket` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key or a key file in the Nix store fails the evaluation.
 
 The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
 

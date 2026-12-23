@@ -17,13 +17,15 @@ import (
 	"ranka/internal/domain/nix"
 	"ranka/internal/infra/config"
 	"ranka/internal/infra/control"
+	"ranka/internal/infra/git"
 	"ranka/internal/infra/keys"
 	"ranka/internal/infra/network"
+	infranix "ranka/internal/infra/nix"
 )
 
-func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.SystemService) *cobra.Command {
+func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, command infranix.Command) *cobra.Command {
 	var configFile string
-	command := &cobra.Command{
+	node := &cobra.Command{
 		Use:   "node",
 		Short: "Run this machine's node, which takes part in the fleet's updates",
 		Args:  cobra.NoArgs,
@@ -54,7 +56,11 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if err != nil {
 				return errors.Join(err, server.Close())
 			}
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), connections, flakes, store, system)
+			var locks nix.LockRepository
+			if cfg.LockRepository.URL != "" {
+				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
+			}
+			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()
@@ -70,8 +76,8 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			return nil
 		},
 	}
-	addConfigFlag(command, &configFile)
-	return command
+	addConfigFlag(node, &configFile)
+	return node
 }
 
 func addConfigFlag(command *cobra.Command, configFile *string) {

@@ -25,6 +25,7 @@ type Updater struct {
 	members  fleet.Fleet
 	flake    nix.Flake
 	lockFile string
+	locks    nix.LockRepository
 	network  fleet.Network
 	flakes   nix.FlakeService
 	store    nix.StoreService
@@ -36,13 +37,15 @@ type Updater struct {
 }
 
 // New takes the flake the fleet is built from and the file that keeps its
-// updated lock, both of which only the builder uses.
-func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService) *Updater {
+// updated lock, both of which only the builder uses, and the repository that
+// receives the lock, or nil to keep it only on this machine.
+func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, locks nix.LockRepository, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService) *Updater {
 	return &Updater{
 		self:     self,
 		members:  members,
 		flake:    flake,
 		lockFile: lockFile,
+		locks:    locks,
 		network:  network,
 		flakes:   flakes,
 		store:    store,
@@ -71,6 +74,7 @@ func (u *Updater) Run(ctx context.Context) {
 
 func (u *Updater) update(ctx context.Context) error {
 	log.Info("Updating the fleet...", "flake", u.flake)
+	publish := u.prepareToPublish(ctx)
 	if err := u.flakes.UpdateLock(ctx, u.flake, u.lockFile); err != nil {
 		return fmt.Errorf("failed to update the lock: %w", err)
 	}
@@ -78,8 +82,29 @@ func (u *Updater) update(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	publish()
 	u.distribute(ctx, built)
 	return nil
+}
+
+// prepareToPublish gives what publishes the lock once every system is built,
+// so one that breaks a build never reaches the repository. Failing to publish
+// does not hold the fleet back.
+func (u *Updater) prepareToPublish(ctx context.Context) func() {
+	if u.locks == nil {
+		return func() {}
+	}
+	if err := u.locks.Prepare(ctx); err != nil {
+		log.Error("Failed to get the flake's repository, so its lock will not be updated", "err", err)
+		return func() {}
+	}
+	return func() {
+		if err := u.locks.Publish(ctx, u.lockFile); err != nil {
+			log.Error("Failed to push the lock to the flake's repository", "err", err)
+			return
+		}
+		log.Info("The flake's repository has the updated lock")
+	}
 }
 
 // distribute leaves this machine for last, since switching may restart ranka
