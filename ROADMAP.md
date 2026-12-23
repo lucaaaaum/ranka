@@ -29,7 +29,8 @@
 ### Declaration
 
 - [x] A NixOS module in ranka's flake, where the user declares the fleet: every node, its address and its public key.
-- [ ] Each node's roles and score in the module.
+- [x] Each node's roles in the module.
+- [ ] Each node's score in the module.
 - [x] The module generates, on each machine, a local TOML file that ranka reads.
 - [x] The TOML file never holds a private key, only the path to the key file, which sops-nix can deliver.
 - [x] The module runs ranka as a systemd service on every node.
@@ -38,8 +39,8 @@
 ### Roles
 
 - [ ] King: decides to update and to roll back.
-- [ ] Builder: takes the king's order, builds every system and sends each node its own.
-- [ ] Peasant: passive, only receives updates.
+- [x] Builder: takes the order, builds every system and sends each node its own.
+- [x] Peasant: passive, only receives updates.
 - [ ] Roles are capabilities declared per node, so one machine can be both king and builder.
 - [ ] A fleet can have several kings, and any of them can run `ranka update` at any time.
 - [ ] Decide: what `ranka update` does on a node that is not a king (refuse, or pass the request on to a king).
@@ -60,10 +61,12 @@
 
 ## Update
 
+- [x] `ranka update`: orders an update from the machine's node, which passes it on to the builder.
+
 ### Talking stick
 
 - [ ] A king that starts an update takes the talking stick, and every other node stays quiet until the update completes.
-- [ ] A builder never gets a second order while one is running.
+- [x] A builder drops an order that arrives while an update is running.
 - [ ] A `ranka update` that arrives while the stick is taken is dropped.
 - [ ] Setting: wait for the stick instead of dropping the update.
 - [ ] Decide: a deadline on the stick (a heartbeat from whoever holds it, freed when it stops), so a king that dies mid-update does not lock the fleet.
@@ -81,16 +84,18 @@
 
 ### Build
 
-- [ ] The king updates `flake.lock`, one per round, and sends the flake straight to the builder.
-- [ ] The builder builds every `nixosConfigurations.<host>`.
+- [x] The builder updates the lock, one per update, without writing to the flake.
+- [x] The builder builds every `nixosConfigurations.<host>`.
 - [ ] Decide: several builders, one per architecture or in parallel.
 - [ ] Decide: how ranka picks the builder (scores from the time real builds took, plus the hardware and architectures each node announces).
 
 ### Distribution
 
-- [ ] The builder sends each node its built system directly (`nix copy --to ssh://`), with no binary cache.
-- [ ] Each node checks the round, activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`), then records the round.
-- [ ] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
+- [x] The builder sends each node its built system directly (`nix copy --to ssh://`), with no binary cache.
+- [x] Each node activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`).
+- [ ] Each node checks the round before it activates, then records it.
+- [ ] Whoever ordered the update learns how it went on every node.
+- [x] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
 
 ### Catching up
 

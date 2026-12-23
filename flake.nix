@@ -33,6 +33,7 @@
         };
         checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           nixos-module = import ./nix/tests/ranka.nix self { inherit pkgs; };
+          update = import ./nix/tests/update.nix self { inherit pkgs; };
         };
         devShells = {
           default = pkgs.mkShell {

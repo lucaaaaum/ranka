@@ -18,16 +18,22 @@ let
   description = "ranka, the cascading NixOS fleet updater";
   port = lib.toInt (lib.last (lib.splitString ":" cfg.listen));
 
-  configFile = (pkgs.formats.toml { }).generate "ranka.toml" {
-    inherit (cfg) node listen;
-    key_file = if cfg.systemd.enable then "/run/credentials/ranka.service/key" else cfg.keyFile;
-    heartbeat_interval = cfg.heartbeatInterval;
-    nodes = lib.mapAttrsToList (name: node: {
-      inherit name;
-      inherit (node) address;
-      public_key = node.publicKey;
-    }) cfg.nodes;
-  };
+  builders = lib.attrNames (lib.filterAttrs (_: node: lib.elem "builder" node.roles) cfg.nodes);
+
+  configFile = (pkgs.formats.toml { }).generate "ranka.toml" (
+    {
+      inherit (cfg) node listen socket;
+      state_dir = cfg.stateDir;
+      key_file = if cfg.systemd.enable then "/run/credentials/ranka.service/key" else cfg.keyFile;
+      heartbeat_interval = cfg.heartbeatInterval;
+      nodes = lib.mapAttrsToList (name: node: {
+        inherit name;
+        inherit (node) address roles;
+        public_key = node.publicKey;
+      }) cfg.nodes;
+    }
+    // lib.optionalAttrs (cfg.flake != null) { inherit (cfg) flake; }
+  );
 in
 {
   options.services.ranka = {
@@ -69,9 +75,28 @@ in
               example = "jJZs/lEciyDu3AZKiQZmlRlzbkGWTlSAQr6dADaTZn8=";
               description = "The public key `ranka keygen` printed when it created the node's private key.";
             };
+            roles = mkOption {
+              type = types.listOf (types.enum [ "builder" ]);
+              default = [ ];
+              description = ''
+                What the node does besides receiving updates. The `builder`, one
+                per fleet, builds every system and sends each node its own over
+                SSH, as root.
+              '';
+            };
           };
         }
       );
+    };
+
+    flake = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "github:machado/fleet";
+      description = ''
+        The fleet's flake, which the builder needs. ranka never writes to it:
+        it keeps the updated lock in {option}`services.ranka.stateDir`.
+      '';
     };
 
     node = mkOption {
@@ -88,8 +113,8 @@ in
         File holding this node's private key, as `ranka keygen` writes it, such
         as a sops-nix secret. systemd hands it to ranka as a credential, so it
         may stay readable by root alone; without
-        {option}`services.ranka.systemd.enable`, the user that runs ranka must
-        be able to read it. It can't be in the Nix store, which anyone on the
+        {option}`services.ranka.systemd.enable`, ranka reads it
+        itself. It can't be in the Nix store, which anyone on the
         machine can read.
       '';
     };
@@ -100,7 +125,8 @@ in
       description = ''
         Whether to run `ranka node` as a systemd service. Without it, the
         module only installs ranka and writes its configuration, and running
-        `ranka node` is up to you.
+        `ranka node`, as root, is up to you. It needs Nix and an SSH client in
+        its PATH.
       '';
     };
 
@@ -119,6 +145,18 @@ in
       '';
     };
 
+    stateDir = mkOption {
+      type = types.str;
+      default = "/var/lib/ranka";
+      description = "Directory where the builder keeps the updated lock.";
+    };
+
+    socket = mkOption {
+      type = types.str;
+      default = "/run/ranka/ranka.sock";
+      description = "Socket through which `ranka update` reaches this machine's node.";
+    };
+
     heartbeatInterval = mkOption {
       type = types.str;
       default = "15s";
@@ -135,6 +173,14 @@ in
         assertion = cfg.nodes ? ${cfg.node};
         message = "services.ranka.nodes does not declare this machine, ${cfg.node}.";
       }
+      {
+        assertion = lib.length builders <= 1;
+        message = "services.ranka.nodes declares more than one builder: ${lib.concatStringsSep ", " builders}.";
+      }
+      {
+        assertion = lib.elem cfg.node builders -> cfg.flake != null;
+        message = "services.ranka.flake is missing, and this machine is the builder.";
+      }
     ];
 
     environment.systemPackages = [ cfg.package ];
@@ -148,42 +194,19 @@ in
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       restartTriggers = [ configFile ];
+      path = [
+        config.nix.package
+        config.programs.ssh.package
+        config.systemd.package
+        pkgs.gitMinimal
+      ];
+      environment.HOME = "/root";
 
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} node";
         LoadCredential = "key:${cfg.keyFile}";
         Restart = "on-failure";
         RestartSec = 5;
-
-        DynamicUser = true;
-        UMask = "0077";
-        AmbientCapabilities = lib.optional (port < 1024) "CAP_NET_BIND_SERVICE";
-        CapabilityBoundingSet = lib.optional (port < 1024) "CAP_NET_BIND_SERVICE";
-        PrivateDevices = true;
-        PrivateUsers = port >= 1024;
-        ProtectHome = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectKernelTunables = true;
-        ProtectControlGroups = true;
-        ProtectProc = "invisible";
-        ProcSubset = "pid";
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
-          "AF_UNIX"
-        ];
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        LockPersonality = true;
-        MemoryDenyWriteExecute = true;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = [
-          "@system-service"
-          "~@privileged"
-        ];
       };
     };
   };

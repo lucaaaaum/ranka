@@ -1,0 +1,230 @@
+package updates
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ranka/internal/domain/fleet"
+	"ranka/internal/domain/nix"
+)
+
+func node(name nix.Host, roles ...fleet.Role) fleet.Node {
+	seed := []byte(strings.Repeat(string(name[0]), ed25519.SeedSize))
+	return fleet.Node{Name: name, PublicKey: ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey), Roles: roles}
+}
+
+var (
+	ada     = node("ada", fleet.Builder)
+	machado = node("machado")
+	grace   = node("grace")
+	members = fleet.Fleet{ada, machado, grace}
+)
+
+func systemOf(host nix.Host) nix.StorePath {
+	return nix.StorePath("/nix/store/" + strings.Repeat("a", 32) + "-" + string(host))
+}
+
+// world stands for Nix and the network, and records what happens to them.
+// What is in broken fails.
+type world struct {
+	fleet.Network
+	hosts  []nix.Host
+	broken []string
+	hold   chan struct{}
+
+	mutex  sync.Mutex
+	events []string
+}
+
+func (w *world) record(event string) error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	w.events = append(w.events, event)
+	if slices.Contains(w.broken, event) {
+		return errors.New("broken")
+	}
+	return nil
+}
+
+func (w *world) recorded() []string {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return slices.Clone(w.events)
+}
+
+func (w *world) UpdateLock(context.Context, nix.Flake, string) error {
+	if w.hold != nil {
+		<-w.hold
+	}
+	return w.record("lock")
+}
+
+func (w *world) Hosts(context.Context, nix.Flake, string) ([]nix.Host, error) {
+	return w.hosts, nil
+}
+
+func (w *world) BuildSystem(_ context.Context, _ nix.Flake, lockFile string, host nix.Host) (nix.StorePath, error) {
+	return systemOf(host), w.record("build " + string(host) + " " + lockFile)
+}
+
+func (w *world) Sign(context.Context, nix.StorePath, string) error { return nil }
+
+func (w *world) Copy(_ context.Context, path nix.StorePath, to nix.Host) error {
+	if path != systemOf(to) {
+		return errors.New("the system of another host")
+	}
+	return w.record("copy " + string(to))
+}
+
+func (w *world) Send(to fleet.NodeId, message []byte) error {
+	for _, node := range members {
+		if node.Id() == to {
+			return w.record("send " + string(node.Name) + " " + string(message))
+		}
+	}
+	return fleet.ErrUnreachable
+}
+
+func (w *world) Activate(_ context.Context, system nix.StorePath) error {
+	return w.record("activate " + string(system))
+}
+
+func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
+	t.Helper()
+	updater := New(self, members, "/fleet", "/lock", w, w, w, w)
+	var running sync.WaitGroup
+	ctx, cancel := context.WithCancel(t.Context())
+	running.Go(func() { updater.Run(ctx) })
+	t.Cleanup(func() { cancel(); running.Wait() })
+	return updater
+}
+
+func eventually(t *testing.T, what string, happened func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !happened(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never happened", what)
+		}
+	}
+}
+
+func activateMessage(host nix.Host) string {
+	return `{"kind":"activate","system":"` + string(systemOf(host)) + `"}`
+}
+
+func TestBuilderUpdatesTheFleet(t *testing.T) {
+	hosts := []nix.Host{"ada", "machado", "grace", "capitu"}
+	lockAndBuilds := []string{"lock", "build ada /lock", "build machado /lock", "build grace /lock", "build capitu /lock"}
+	sent := func(host nix.Host) []string {
+		return []string{"copy " + string(host), "send " + string(host) + " " + activateMessage(host)}
+	}
+	own := "activate " + string(systemOf("ada"))
+	tests := []struct {
+		name   string
+		hosts  []nix.Host
+		broken []string
+		want   []string
+	}{
+		{name: "every node", hosts: hosts, want: slices.Concat(lockAndBuilds, sent("machado"), sent("grace"), []string{own})},
+		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, sent("machado")[:1], sent("grace"), []string{own})},
+		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, sent("machado"), sent("grace")[:1], []string{own})},
+		{name: "a node without a system", hosts: hosts[:2], want: slices.Concat(lockAndBuilds[:3], sent("machado"), []string{own})},
+		{name: "a broken build", hosts: hosts, broken: []string{"build machado /lock"}, want: lockAndBuilds[:3]},
+		{name: "a broken lock", hosts: hosts, broken: []string{"lock"}, want: []string{"lock"}},
+		{name: "a broken switch", hosts: hosts[:1], broken: []string{own}, want: []string{"lock", "build ada /lock", own}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			w := &world{hosts: test.hosts, broken: test.broken}
+			updater := start(t, ada, members, w)
+
+			if err := updater.Order(); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the end of the update", func() bool { return !updater.updating.Load() })
+
+			got := w.recorded()
+			if len(got) > 0 && slices.Contains(test.want, own) && got[len(got)-1] != own {
+				t.Errorf("the builder did not switch last: %q", got)
+			}
+			slices.Sort(got)
+			slices.Sort(test.want)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("did %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestBuilderDropsOrdersWhileUpdating(t *testing.T) {
+	w := &world{hosts: []nix.Host{"ada"}, hold: make(chan struct{})}
+	updater := start(t, ada, members, w)
+
+	if err := updater.Order(); err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.Order(); !errors.Is(err, ErrBusy) {
+		t.Errorf("a second Order = %v, want ErrBusy", err)
+	}
+	updater.Receive(machado, message{Kind: kindUpdate}.encode())
+	close(w.hold)
+	eventually(t, "the end of the update", func() bool { return !updater.updating.Load() })
+
+	updater.Receive(machado, message{Kind: kindUpdate}.encode())
+	eventually(t, "a second update", func() bool {
+		return len(w.recorded()) == 6 && !updater.updating.Load()
+	})
+}
+
+func TestOtherNodesAskTheBuilder(t *testing.T) {
+	order := `send ada {"kind":"update"}`
+	w := &world{}
+	if err := start(t, machado, members, w).Order(); err != nil || !slices.Equal(w.recorded(), []string{order}) {
+		t.Errorf("Order = %v, did %q", err, w.recorded())
+	}
+	if err := start(t, machado, members, &world{broken: []string{order}}).Order(); err == nil {
+		t.Error("Order gave no error with the builder unreachable")
+	}
+	if err := start(t, machado, fleet.Fleet{machado}, &world{}).Order(); err == nil {
+		t.Error("Order gave no error without a builder")
+	}
+}
+
+func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
+	w := &world{}
+	updater := New(machado, members, "", "", w, w, w, w)
+	for _, ignored := range []struct {
+		from    fleet.Node
+		content string
+	}{
+		{grace, activateMessage("grace")},
+		{ada, `{"kind":"update"}`},
+		{ada, `{"kind":"activate","system":"/tmp/system"}`},
+		{ada, `{"kind":"conquer"}`},
+		{ada, "hello"},
+	} {
+		if err := updater.receive(ignored.from, []byte(ignored.content)); err == nil {
+			t.Errorf("accepted %s from %s", ignored.content, ignored.from.Name)
+		}
+		updater.Receive(ignored.from, []byte(ignored.content))
+	}
+	updater.Receive(ada, []byte(activateMessage("old")))
+	updater.Receive(ada, []byte(activateMessage("machado")))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); updater.Run(ctx) }()
+	eventually(t, "the switch", func() bool { return len(w.recorded()) > 0 })
+	cancel()
+	<-done
+
+	if want := []string{"activate " + string(systemOf("machado"))}; !slices.Equal(w.recorded(), want) {
+		t.Errorf("did %q, want %q", w.recorded(), want)
+	}
+}

@@ -23,7 +23,7 @@ func buildCommand(flakes nix.FlakeService) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			built, err := systems.Build(cmd.Context(), flakes, flake)
+			built, err := systems.Build(cmd.Context(), flakes, flake, "")
 			if err != nil {
 				return err
 			}

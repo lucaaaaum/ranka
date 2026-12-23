@@ -12,7 +12,9 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka keygen <file>` writes a new Ed25519 private key, readable only by its owner, and prints the public key the fleet declares. It never replaces a file.
 
-`ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. So far it only logs those that join and leave.
+`ranka update` orders an update of the whole fleet from this machine's node, and returns once the node accepts the order, not when the update is done. The [Update](#update) section tells what follows.
+
+`ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. It logs those that join and leave, takes orders and carries out updates. It must run as root, which switching systems requires.
 
 ## Layers
 
@@ -20,11 +22,13 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 ## Nix
 
-`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (update the lock, list the hosts, build a host's system), `StoreService` (sign a path and copy it to a host, along with everything it depends on) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
+`internal/domain/nix` states what ranka needs from Nix as three contracts: `FlakeService` (write an updated lock, list the hosts, build a host's system), `StoreService` (sign a path and copy it to a host, along with everything it depends on) and `SystemService` (activate a system). Flakes, hosts and store paths are value objects, checked when they are read, so no name can turn into a Nix option, an SSH option or a path outside the store.
 
 `internal/infra/nix` fulfills all three with the Nix CLI, and is the only package that runs it. Nix's progress and errors go straight to stderr. When its context ends, a running program gets SIGTERM and ten seconds to stop.
 
-Only listing and building are used so far, by `ranka build`; updating the lock, signing, copying and activating wait for the update.
+Signing is the only operation not used yet.
+
+The switch runs in a transient systemd unit, `ranka-switch`, since it may restart ranka's own service, which would kill a switch that ran inside it.
 
 ## Configuration
 
@@ -35,11 +39,15 @@ node = "ada"                     # this machine, one of the nodes below
 key_file = "/run/secrets/ranka"  # its private key, in PKCS #8 PEM
 listen = ":7265"                 # default
 heartbeat_interval = "15s"       # default, at least 1s; the same in the whole fleet
+flake = "github:machado/fleet"   # what the fleet is built from; only the builder needs it
+state_dir = "/var/lib/ranka"     # default
+socket = "/run/ranka/ranka.sock" # default; where ranka update reaches the node
 
 [[nodes]]
 name = "ada"                     # its host in nixosConfigurations
 address = "ada.example.org:7265"
 public_key = "…"                 # what ranka keygen printed
+roles = ["builder"]              # default none; one builder at most
 
 [[nodes]]
 name = "machado"
@@ -48,6 +56,19 @@ public_key = "…"
 ```
 
 A node's id is the SHA-256 of its public key.
+
+## Update
+
+`internal/application/updates` holds a node's part in an update:
+
+1. `ranka update` reaches the machine's node through a Unix socket (`internal/infra/control`), which only root can write to. Any node takes the order.
+2. The node passes it on to the builder through the network, or carries it out when it is the builder. Without a builder, or with it unreachable, the order fails. A builder already updating drops it.
+3. The builder writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory. The flake itself is never written to, so it can be remote; its own lock goes stale.
+4. The builder builds every `nixosConfigurations.<host>` with that lock. If one fails, no node gets anything.
+5. The builder copies each node its system with `nix copy --to ssh://<host>`, all at once, then tells it to switch. A node out of reach is left behind until the next update, without stopping the others. root on the builder must be able to log in as root to every node by its name, with the host key already known.
+6. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
+
+How each node fared is only in its own logs.
 
 ## NixOS module
 
@@ -58,10 +79,12 @@ services.ranka = {
   enable = true;
   keyFile = config.sops.secrets.ranka.path;
   openFirewall = true;             # default false
+  flake = "github:machado/fleet";  # needed by the builder
   nodes = {
     ada = {
       address = "ada.example.org:7265";
       publicKey = "…";             # what ranka keygen printed
+      roles = [ "builder" ];       # default none
     };
     machado = {
       address = "machado.example.org:7265";
@@ -71,11 +94,11 @@ services.ranka = {
 };
 ```
 
-`node`, `listen`, `heartbeatInterval` and `package` have defaults. A host the fleet does not declare, a malformed public key or a key file in the Nix store fails the evaluation.
+`node`, `listen`, `heartbeatInterval`, `stateDir`, `socket` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key or a key file in the Nix store fails the evaluation.
 
-The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, hardened and under a dynamic user, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
+The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
 
-With `systemd.enable = false` the module creates no service: it only installs ranka and writes the file, which then points straight at `keyFile`, and the user runs `ranka node` with any other supervisor. ranka itself does not depend on systemd to run: it stays in the foreground, logs to stderr and stops on SIGTERM.
+With `systemd.enable = false` the module creates no service: it only installs ranka and writes the file, which then points straight at `keyFile`, and the user runs `ranka node` as root with any other supervisor. ranka itself does not depend on systemd to run, only to switch, as NixOS does: it stays in the foreground, logs to stderr and stops on SIGTERM.
 
 ## Network
 
@@ -89,7 +112,7 @@ With `systemd.enable = false` the module creates no service: it only installs ra
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots three nodes in virtual machines through the NixOS module (`checks.<system>.nixos-module`, Linux only). Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and `checks.<system>.update` updates two from end to end. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 
@@ -97,11 +120,11 @@ None of this is built yet. When a part is built, its text moves to a section abo
 
 ### Fleet
 
-The [NixOS module](#nixos-module) also takes each node's roles and score.
+The [NixOS module](#nixos-module) also takes each node's score.
 
 ### Roles
 
-A node has one or more of three roles, declared as capabilities, so one machine can be king and builder at once:
+The builder is built, and a node without a role is a peasant. The king is not, so any node can start an update for now. A node has one or more of three roles, declared as capabilities, so one machine can be king and builder at once:
 
 - **King:** decides to update and to roll back. A fleet can have several, and any of them can run `ranka update` at any time, for example from a systemd timer on more than one machine.
 - **Builder:** takes the king's order, builds every `nixosConfigurations.<host>` and sends each node its own system.
@@ -123,13 +146,9 @@ A node refuses a round no greater than the last one it applied, which stops an o
 
 Each node keeps this state in `/var/lib/ranka` (systemd's `StateDirectory`). On an order it checks the round, activates the system, and only then records the round, writing to a temporary file and renaming it so the state is never half written.
 
-### Update
+### Orders and rounds in an update
 
-1. A king takes the stick and gets the round's number.
-2. The king updates `flake.lock`, one per round, and sends the flake straight to the builder.
-3. The builder builds every `nixosConfigurations.<host>`.
-4. The builder sends each node its built system directly with `nix copy --to ssh://`, with no binary cache, along with the king's signed order.
-5. Each node checks the order and the round, sets the system profile (`nix-env -p /nix/var/nix/profiles/system --set`) and runs `switch-to-configuration switch`.
+The [update](#update) will start with a king that takes the stick and gets the round's number. The builder will send each node the king's signed order along with its system, and the node will check the order and the round before it switches.
 
 ranka uses only Nix itself: no Colmena, no binary cache, no CI server, webhook or polling, and no scheduler of its own. The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
 

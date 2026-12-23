@@ -23,8 +23,9 @@ func keygen(t *testing.T, path string) string {
 
 func writeConfig(t *testing.T, keyFile, publicKey, listen string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "ranka.toml")
-	content := fmt.Sprintf("node = \"ada\"\nkey_file = %q\nlisten = %q\n[[nodes]]\nname = \"ada\"\naddress = \"127.0.0.1:1\"\npublic_key = %q\n", keyFile, listen, publicKey)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ranka.toml")
+	content := fmt.Sprintf("node = \"ada\"\nflake = \"/fleet\"\nstate_dir = %q\nsocket = %q\nkey_file = %q\nlisten = %q\n[[nodes]]\nname = \"ada\"\naddress = \"127.0.0.1:1\"\npublic_key = %q\nroles = [\"builder\"]\n", filepath.Join(dir, "state"), filepath.Join(dir, "socket"), keyFile, listen, publicKey)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +63,16 @@ func TestNodeRefusesToStart(t *testing.T) {
 	} {
 		if err := run(t.Context(), []string{"node", "--config", path}, io.Discard, io.Discard, fakeNix); err == nil {
 			t.Errorf("%s: the node started", name)
+		}
+	}
+
+	for _, blocked := range []string{"state", "socket"} {
+		path := writeConfig(t, key, public, "127.0.0.1:0")
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), blocked), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(t.Context(), []string{"node", "--config", path}, io.Discard, io.Discard, fakeNix); err == nil {
+			t.Errorf("the node started with a file in place of its %s", blocked)
 		}
 	}
 }

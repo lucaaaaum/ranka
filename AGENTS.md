@@ -40,7 +40,8 @@ go mod tidy && go mod vendor       # after changing a dependency; vendor/ is com
 go test ./...
 .github/scripts/coverage.sh       # run the tests and measure the coverage (--require fails below the minimum)
 nix build .#ranka                  # build the static ranka binary into result/
-nix build .#checks.x86_64-linux.nixos-module  # boot the nodes in virtual machines
+nix build .#checks.x86_64-linux.nixos-module  # boot nodes in virtual machines
+nix build .#checks.x86_64-linux.update        # update two of them from end to end
 nixfmt flake.nix nix/              # format the Nix files
 ```
 
