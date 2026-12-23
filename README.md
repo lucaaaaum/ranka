@@ -1,2 +1,46 @@
 # ranka
+
 reliable nix multi-host flake.lock updater
+
+ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` on a host allowed to start updates, and ranka updates the lock, builds every host's system and sends each host its own, ready to switch to.
+
+## Status
+
+ranka is starting out. The `release/v0.1.0` branch holds the project's foundations: the flake, CI, the release workflow and a CLI that only answers `ranka version` and `ranka help`. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
+
+## How it will work
+
+1. The whole fleet is declared in the flake: every node, its roles, its score and its public key.
+2. Each node is a king (it decides to update or roll back, and there can be several), a builder (it builds the systems and sends them out), a peasant (it only receives updates), or more than one of these.
+3. A king that runs `ranka update` takes the talking stick, and every other node stays quiet until the update completes.
+4. The king updates `flake.lock` and sends the flake to the builder, which builds every `nixosConfigurations.<host>` and sends each node its system with the king's signed order.
+5. A node that was off catches up when it comes back, asking any other node for the order it missed.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
+
+## What ranka is not
+
+- **A binary cache:** the leader builds and sends each system straight to its host.
+- **A CI server, webhook or poller:** an update starts only when someone runs `ranka update`.
+- **A scheduler:** to update every day, run `ranka update` from a systemd timer or anything else.
+- **A replacement for `nixos-rebuild`:** the hosts stay ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still works by hand.
+
+## Building it
+
+*Just use nix*:
+
+```sh
+nix build .#ranka
+```
+
+`go build ./cmd/ranka` works too, as long as you have Go 1.27.
+
+## Developing
+
+`nix develop` (or direnv with `use flake`) gives Go, gopls and the rest of the tools. Run the tests with `go test ./...`, and `.github/scripts/coverage.sh` to measure the coverage CI requires.
+
+Work for a version gathers in `release/vX.Y.Z` through pull requests; merging it into `main` tags the version and publishes the binaries.
+
+## License
+
+[MIT](LICENSE)

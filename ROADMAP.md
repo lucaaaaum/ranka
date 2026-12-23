@@ -1,0 +1,98 @@
+# Roadmap
+
+## Foundations
+
+### Releases
+
+- [x] Release branches (`release/vX.Y.Z`, `hotfix/vX.Y.Z`) into `main`, the branch name being the version.
+- [x] Nix flake with the Go dev shell and the `ranka` package (static binary).
+- [x] CI on every PR: `nix build` on `x86_64-linux` and `aarch64-linux`, and the tests.
+- [x] Release rules check on PRs into `main` and `support/vN`.
+- [x] Release workflow: version tag and binaries on merge.
+
+### Tests
+
+- [x] At least 90% code coverage, required by CI on every pull request and before every release.
+
+### Program
+
+- [x] `ranka version` and `ranka help`.
+
+## Fleet
+
+### Declaration
+
+- [ ] A NixOS module in ranka's flake, where the user declares the fleet: every node, its roles, its score and its public key.
+- [ ] The module generates, on each machine, a local TOML file that ranka reads.
+- [ ] The TOML file never holds a private key, only the path to the key file sops-nix delivers.
+- [ ] Decide: whether the module also runs ranka as a systemd service on every node, as lum and modlet do.
+
+### Roles
+
+- [ ] King: decides to update and to roll back.
+- [ ] Builder: takes the king's order, builds every system and sends each node its own.
+- [ ] Peasant: passive, only receives updates.
+- [ ] Roles are capabilities declared per node, so one machine can be both king and builder.
+- [ ] A fleet can have several kings, and any of them can run `ranka update` at any time.
+- [ ] Decide: what `ranka update` does on a node that is not a king (refuse, or pass the request on to a king).
+
+### Connections
+
+- [ ] Every node keeps in touch with the other nodes.
+- [ ] Decide: a connection kept open, or a ping every few seconds.
+
+### Node order
+
+- [ ] A score per node, set by the user; the highest comes first.
+- [ ] Without scores, the order in which the nodes connected to the network.
+- [ ] Ties broken by boot time, so a node that restarts on its own loses its place and a reboot of the whole fleet brings the original order back.
+- [ ] Last tie broken by the node's fixed id (the hash of its public key), so two nodes never tie.
+- [ ] Decide: what happens when the network splits (each side goes on with its own king, or only the side with the majority acts, which locks a fleet of two).
+
+## Update
+
+### Talking stick
+
+- [ ] A king that starts an update takes the talking stick, and every other node stays quiet until the update completes.
+- [ ] A builder never gets a second order while one is running.
+- [ ] A `ranka update` that arrives while the stick is taken is dropped.
+- [ ] Setting: wait for the stick instead of dropping the update.
+- [ ] Decide: a deadline on the stick (a heartbeat from whoever holds it, freed when it stops), so a king that dies mid-update does not lock the fleet.
+- [ ] Decide: who keeps the stick when two kings take it at the same time.
+
+### Rounds
+
+- [ ] Every update is a round with a growing number (a Lamport clock), with no global consensus.
+- [ ] A round is the pair (number, king's id), so rounds started on both sides of a split still have an order.
+- [ ] Every node keeps the highest round it has seen and the last round it applied.
+- [ ] The king that takes the stick asks the other nodes for their highest round and uses the maximum plus one.
+- [ ] A node refuses a round no greater than the last one it applied.
+- [ ] A rollback is a new round that points to an older system.
+- [ ] State on disk in `/var/lib/ranka` (`StateDirectory`), written atomically (temporary file and rename).
+
+### Build
+
+- [ ] The king updates `flake.lock`, one per round, and sends the flake straight to the builder.
+- [ ] The builder builds every `nixosConfigurations.<host>`.
+- [ ] Decide: several builders, one per architecture or in parallel.
+- [ ] Decide: how ranka picks the builder (scores from the time real builds took, plus the hardware and architectures each node announces).
+
+### Distribution
+
+- [ ] The builder sends each node its built system directly (`nix copy --to ssh://`), with no binary cache.
+- [ ] Each node checks the round, activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`), then records the round.
+- [ ] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
+
+### Catching up
+
+- [ ] A node that reconnects compares the highest round its neighbours have seen with the last round it applied.
+- [ ] A node that is behind asks any node for the signed order of the latest round, and applies only that one when it missed several.
+- [ ] The system comes from the builder or from any node that already has the path in its store.
+- [ ] Catching up is not a new round, so it needs no talking stick.
+
+## Security
+
+- [ ] A key pair per node, always required.
+- [ ] Every order is signed by a king, and a node acts on it only when the signature belongs to a king of the fleet.
+- [ ] The builder signs what it builds (`nix store sign`), and every node lists the builders' keys in `trusted-public-keys`.
+- [ ] Secrets through sops-nix, decrypted only on the node that uses them.
