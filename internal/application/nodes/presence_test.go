@@ -177,6 +177,43 @@ func TestStatusFollowsTheOtherNodes(t *testing.T) {
 	})
 }
 
+func TestWatchersLearnOfEveryChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &machine{system: oldSystem}
+		presence := NewPresence(machado, members, m, m)
+		run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
+			var end func()
+			for _, step := range []struct {
+				name string
+				do   func()
+			}{
+				{"a node joined", func() { listener.Joined(ada.Id()) }},
+				{"a node reported", func() { listener.Received(ada.Id(), report{System: oldSystem}.encode()) }},
+				{"a switch began", func() { end = presence.Begin(fleet.Switching) }},
+				{"the switch ended", func() { end() }},
+				{"someone switched without ranka", func() { m.switchTo(newSystem); time.Sleep(checkInterval) }},
+				{"a node left", func() { listener.Left(ada.Id()) }},
+			} {
+				_, changed := presence.Watch()
+				step.do()
+				synctest.Wait()
+				select {
+				case <-changed:
+				default:
+					t.Errorf("the watchers did not learn that %s", step.name)
+				}
+			}
+			_, changed := presence.Watch()
+			time.Sleep(2 * checkInterval)
+			select {
+			case <-changed:
+				t.Error("the watchers were told of a change that did not happen")
+			default:
+			}
+		})
+	})
+}
+
 func TestBuilderRemembersTheLastUpdate(t *testing.T) {
 	m := &machine{system: oldSystem}
 	others := []fleet.NodeStatus{{Node: machado, Update: fleet.Unknown}, {Node: grace, Update: fleet.Unknown}}

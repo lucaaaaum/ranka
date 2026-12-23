@@ -57,6 +57,10 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if err != nil {
 				return errors.Join(err, server.Close())
 			}
+			readers, err := control.ListenToReaders(cfg.StatusSocket, cfg.StatusGroup)
+			if err != nil {
+				return errors.Join(err, orders.Close(), server.Close())
+			}
 			var locks nix.LockRepository
 			if cfg.LockRepository.URL != "" {
 				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
@@ -70,6 +74,7 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
 			tasks.Go(func() { control.Serve(ctx, orders, updater.Order, presence.Status) })
+			tasks.Go(func() { control.ServeState(ctx, readers, presence.Watch) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
 			if err := presence.Run(ctx, connections, updater.Receive, updater.Serve); err != nil {
 				return fmt.Errorf("the node stopped: %w", err)

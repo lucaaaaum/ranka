@@ -34,6 +34,10 @@ ranka is starting out, but it already updates a fleet. v0.1.0 holds the project'
 5. Run `sudo ranka status` on any host to see which nodes it is connected to and, from the first update on, which are updated.
 6. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
 
+## Reading the state from other programs
+
+ranka gives the state of the fleet to any program of the machine, such as a status bar, as JSON: once with `sudo ranka status --json`, or at every change through `/run/ranka-status.sock`, which the users of `services.ranka.statusGroup` may read without root. A button that updates the fleet can run `pkexec ranka update`, which asks for the password. [ARCHITECTURE.md](ARCHITECTURE.md#other-programs) has the format.
+
 ## Building it
 
 *Just use nix*:

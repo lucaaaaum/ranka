@@ -14,7 +14,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka update` orders an update of the whole fleet from this machine's node, and returns once the node accepts the order, not when the update is done. The [Update](#update) section tells what follows.
 
-`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running.
+`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running. `--json` prints the same as [other programs](#other-programs) read.
 
 `ranka nodes list` shows how the nodes are connected among themselves: how many nodes each one is connected to, and which ones it is not. `ranka nodes <node> list` lists the nodes that node is connected to. Both come from what each node told this machine's node, so they are unknown for a node that is not connected to it. They need root, as `ranka status` does.
 
@@ -48,6 +48,8 @@ push_lock = true                 # default; commit the updated lock to the flake
 repository = "https://…"         # where to push it; by default, taken from flake
 state_dir = "/var/lib/ranka"     # default
 socket = "/run/ranka/ranka.sock" # default; where the other commands reach the node
+status_socket = "/run/ranka-status.sock" # default; where other programs read the state
+status_group = "wheel"           # who may read it besides root; by default, nobody
 
 [[nodes]]
 name = "ada"                     # its host in nixosConfigurations
@@ -89,6 +91,38 @@ A system travels through ranka's own network, so no node needs an SSH server. Th
 
 The repository comes from the flake's reference: `github:machado/fleet` is pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and its lock is not pushed. `internal/infra/git` fulfills the `LockRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
+## Other programs
+
+Any program of the machine can follow the state of the fleet through a Unix socket, `/run/ranka-status.sock`, which root and the group `status_group` may read. ranka writes a line of JSON as soon as a program connects, and another at every change, so nobody has to poll. `ranka status --json` prints the same line once. This is one, spread over several lines:
+
+```json
+{
+  "nodes": [
+    {
+      "name": "ada",
+      "self": true,
+      "roles": ["builder"],
+      "address": "ada.example.org:7265",
+      "connected": true,
+      "since": "2026-12-23T10:00:00Z",
+      "system": "updated",
+      "activity": null,
+      "peers": ["machado"]
+    }
+  ]
+}
+```
+
+- The node the program talks to comes first, the only one with `self`.
+- `since` is when `connected` last changed, or when ranka started.
+- `system` is `updated`, `outdated` or `unknown`, as [Who is updated](#who-is-updated) tells.
+- `activity` is `building`, `sending`, `receiving` or `switching`, and `null` when the node is not in an update.
+- `peers` are the nodes it is connected to, and `null` when that is unknown.
+
+Later versions may add keys, but not change these. The connection ends when the program closes its side of it, or when ranka stops, as it may in the middle of an update; the program then connects again.
+
+The socket takes no orders, so reading the state never gives the power to update the fleet. A program that wants a button for that runs `pkexec ranka update` (`/run/wrappers/bin/pkexec` when its `PATH` is not that of a session): polkit asks for an administrator's password in a window of its own, which takes `security.polkit.enable`, `security.polkit.enablePkexecWrapper` (from NixOS 26.11 on) and a polkit agent in the session. The program never sees the password.
+
 ## NixOS module
 
 The flake exposes `nixosModules.ranka` (also the default). The user declares the fleet once, in a module every host imports, and each host picks its own node by its host name:
@@ -114,7 +148,7 @@ services.ranka = {
 };
 ```
 
-`node`, `listen`, `heartbeatInterval`, `pushLock`, `repository`, `stateDir`, `socket` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key or a key file in the Nix store fails the evaluation.
+`node`, `listen`, `heartbeatInterval`, `pushLock`, `repository`, `stateDir`, `socket`, `statusSocket`, `statusGroup` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key, a `statusGroup` that does not exist or a key file in the Nix store fails the evaluation.
 
 The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
 
@@ -135,7 +169,7 @@ With `systemd.enable = false` the module creates no service and no timer: it onl
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status and connections, and `checks.<system>.update` updates two from end to end and leaves one behind. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status and connections, and `checks.<system>.update` updates two from end to end one order coming through polkit, and leaves one behind. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 
