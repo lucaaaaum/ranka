@@ -62,6 +62,7 @@
 ## Update
 
 - [x] `ranka update`: orders an update from the machine's node, which passes it on to the builder.
+- [x] Setting: when the module's systemd timer updates the fleet, daily by default.
 
 ### Talking stick
 
