@@ -59,7 +59,7 @@
 ### Reading the state from other programs
 
 - [ ] `ranka status --json`: the same state, for scripts.
-- [ ] A local Unix socket, only to read, that sends the state as a line of JSON when a program connects and at every change, so a desktop widget (caelestia's, through Quickshell) follows it without root and without polling.
+- [ ] A local Unix socket, only to read, that sends the state as a line of JSON when a program connects and at every change, so any program can follow it without root and without polling.
 - [ ] Setting: the group that may read that socket; by default, none.
 
 ### Node order
