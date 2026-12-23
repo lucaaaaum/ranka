@@ -16,10 +16,11 @@ type System struct {
 	Path nix.StorePath
 }
 
-// Build builds the system of every host the flake declares. It gives none
+// Build builds the system of every host the flake declares, with the lock in
+// lockFile, or the flake's own when it is empty. It gives none
 // when one fails, so a fleet is never left on different locks.
-func Build(ctx context.Context, flakes nix.FlakeService, flake nix.Flake) ([]System, error) {
-	hosts, err := flakes.Hosts(ctx, flake)
+func Build(ctx context.Context, flakes nix.FlakeService, flake nix.Flake, lockFile string) ([]System, error) {
+	hosts, err := flakes.Hosts(ctx, flake, lockFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the hosts: %w", err)
 	}
@@ -29,7 +30,7 @@ func Build(ctx context.Context, flakes nix.FlakeService, flake nix.Flake) ([]Sys
 	built := make([]System, 0, len(hosts))
 	for _, host := range hosts {
 		log.Info("Building the system...", "host", host)
-		path, err := flakes.BuildSystem(ctx, flake, host)
+		path, err := flakes.BuildSystem(ctx, flake, lockFile, host)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build the system of %s: %w", host, err)
 		}

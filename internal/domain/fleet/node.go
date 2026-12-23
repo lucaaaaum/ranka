@@ -16,6 +16,7 @@ type Node struct {
 	// Address is the host and port where the other nodes reach it.
 	Address   string
 	PublicKey ed25519.PublicKey
+	Roles     []Role
 }
 
 // NodeId identifies a node for as long as it keeps its key, whatever its name

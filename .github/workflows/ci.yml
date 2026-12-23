@@ -62,9 +62,12 @@ jobs:
         run: nix build .#ranka --print-build-logs
 
   nixos:
-    name: NixOS module
+    name: NixOS ${{ matrix.check }}
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    strategy:
+      matrix:
+        check: [nixos-module, update]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -78,7 +81,7 @@ jobs:
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Run the nodes in virtual machines
-        run: nix build .#checks.x86_64-linux.nixos-module --print-build-logs
+        run: nix build .#checks.x86_64-linux.${{ matrix.check }} --print-build-logs
 
   test:
     name: Test

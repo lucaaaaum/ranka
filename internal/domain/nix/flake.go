@@ -19,10 +19,13 @@ func ParseFlake(reference string) (Flake, error) {
 }
 
 // FlakeService answers for the fleet's flake: its lock and the systems it
-// declares.
+// declares. An empty lockFile means the flake's own lock.
 type FlakeService interface {
-	UpdateLock(ctx context.Context, flake Flake) error
+	// UpdateLock writes to lockFile the flake's lock with the latest version of
+	// every input. The flake itself stays as it is, since it may be remote or
+	// belong to someone else.
+	UpdateLock(ctx context.Context, flake Flake, lockFile string) error
 	// Hosts lists the hosts the flake declares in nixosConfigurations.
-	Hosts(ctx context.Context, flake Flake) ([]Host, error)
-	BuildSystem(ctx context.Context, flake Flake, host Host) (StorePath, error)
+	Hosts(ctx context.Context, flake Flake, lockFile string) ([]Host, error)
+	BuildSystem(ctx context.Context, flake Flake, lockFile string, host Host) (StorePath, error)
 }

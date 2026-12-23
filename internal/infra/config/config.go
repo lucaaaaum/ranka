@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -14,6 +15,8 @@ import (
 
 const (
 	DefaultListen            = ":7265"
+	DefaultStateDir          = "/var/lib/ranka"
+	DefaultSocket            = "/run/ranka/ranka.sock"
 	DefaultHeartbeatInterval = 15 * time.Second
 	minHeartbeatInterval     = time.Second
 )
@@ -25,6 +28,11 @@ type Config struct {
 	KeyFile           string
 	Listen            string
 	HeartbeatInterval time.Duration
+	// Flake is what the builder builds the fleet from, and empty on the others
+	// when they do not know it.
+	Flake    nix.Flake
+	StateDir string
+	Socket   string
 }
 
 type file struct {
@@ -32,19 +40,23 @@ type file struct {
 	KeyFile           string        `toml:"key_file"`
 	Listen            string        `toml:"listen"`
 	HeartbeatInterval time.Duration `toml:"heartbeat_interval"`
+	Flake             string        `toml:"flake"`
+	StateDir          string        `toml:"state_dir"`
+	Socket            string        `toml:"socket"`
 	Nodes             []nodeEntry   `toml:"nodes"`
 }
 
 type nodeEntry struct {
-	Name      string `toml:"name"`
-	Address   string `toml:"address"`
-	PublicKey string `toml:"public_key"`
+	Name      string   `toml:"name"`
+	Address   string   `toml:"address"`
+	PublicKey string   `toml:"public_key"`
+	Roles     []string `toml:"roles"`
 }
 
 // Load reports everything wrong with the file at once, unknown keys included,
 // so a typo never passes for a default.
 func Load(path string) (Config, error) {
-	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval}
+	content := file{Listen: DefaultListen, HeartbeatInterval: DefaultHeartbeatInterval, StateDir: DefaultStateDir, Socket: DefaultSocket}
 	metadata, err := toml.DecodeFile(path, &content)
 	if err != nil {
 		return Config{}, fmt.Errorf("failed to read the configuration: %w", err)
@@ -77,6 +89,14 @@ func Load(path string) (Config, error) {
 	if len(errs) == 0 && !found {
 		errs = append(errs, fmt.Errorf("node %q is not in nodes", content.Node))
 	}
+	var flake nix.Flake
+	if content.Flake != "" {
+		if flake, err = nix.ParseFlake(content.Flake); err != nil {
+			errs = append(errs, err)
+		}
+	} else if slices.Contains(self.Roles, fleet.Builder) {
+		errs = append(errs, errors.New("flake is missing, and this node is the builder"))
+	}
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration in %s:\n%w", path, err)
 	}
@@ -86,6 +106,9 @@ func Load(path string) (Config, error) {
 		KeyFile:           content.KeyFile,
 		Listen:            content.Listen,
 		HeartbeatInterval: content.HeartbeatInterval,
+		Flake:             flake,
+		StateDir:          content.StateDir,
+		Socket:            content.Socket,
 	}, nil
 }
 
@@ -93,8 +116,14 @@ func parseNode(entry nodeEntry) (fleet.Node, error) {
 	name, nameErr := nix.ParseHost(entry.Name)
 	key, keyErr := fleet.ParsePublicKey(entry.PublicKey)
 	_, _, addressErr := net.SplitHostPort(entry.Address)
-	if err := errors.Join(nameErr, keyErr, addressErr); err != nil {
+	roles := make([]fleet.Role, 0, len(entry.Roles))
+	var roleErrs []error
+	for _, name := range entry.Roles {
+		role, err := fleet.ParseRole(name)
+		roles, roleErrs = append(roles, role), append(roleErrs, err)
+	}
+	if err := errors.Join(nameErr, keyErr, addressErr, errors.Join(roleErrs...)); err != nil {
 		return fleet.Node{}, fmt.Errorf("node %q: %w", entry.Name, err)
 	}
-	return fleet.Node{Name: name, Address: entry.Address, PublicKey: key}, nil
+	return fleet.Node{Name: name, Address: entry.Address, PublicKey: key, Roles: roles}, nil
 }

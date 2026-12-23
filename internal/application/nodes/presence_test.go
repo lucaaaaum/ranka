@@ -28,12 +28,16 @@ func TestRunLogsNodesByName(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ada := fleet.Node{Name: "ada"}
+	var received string
 
-	if err := Run(t.Context(), fakeNetwork{node: ada.Id()}, fleet.Fleet{ada}); err != nil {
+	if err := Run(t.Context(), fakeNetwork{node: ada.Id()}, fleet.Fleet{ada}, func(from fleet.Node, message []byte) { received = string(from.Name) + ": " + string(message) }); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := strings.Count(logs.String(), "node=ada"); got != 3 {
-		t.Errorf("logged ada %d times, want 3:\n%s", got, logs.String())
+	if got := strings.Count(logs.String(), "node=ada"); got != 2 {
+		t.Errorf("logged ada %d times, want 2:\n%s", got, logs.String())
+	}
+	if received != "ada: hello" {
+		t.Errorf("received %q", received)
 	}
 }

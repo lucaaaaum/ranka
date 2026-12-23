@@ -16,11 +16,11 @@ type fakeFlakes struct {
 	broken   nix.Host
 }
 
-func (f fakeFlakes) Hosts(context.Context, nix.Flake) ([]nix.Host, error) {
+func (f fakeFlakes) Hosts(context.Context, nix.Flake, string) ([]nix.Host, error) {
 	return f.hosts, f.hostsErr
 }
 
-func (f fakeFlakes) BuildSystem(_ context.Context, _ nix.Flake, host nix.Host) (nix.StorePath, error) {
+func (f fakeFlakes) BuildSystem(_ context.Context, _ nix.Flake, _ string, host nix.Host) (nix.StorePath, error) {
 	if host == f.broken {
 		return "", errors.New("broken")
 	}
@@ -41,7 +41,7 @@ func TestBuild(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := Build(t.Context(), test.flakes, ".")
+			got, err := Build(t.Context(), test.flakes, ".", "")
 
 			if (err != nil) != test.fails || !slices.Equal(got, test.want) {
 				t.Errorf("Build = %v, %v, want %v, failure %v", got, err, test.want, test.fails)

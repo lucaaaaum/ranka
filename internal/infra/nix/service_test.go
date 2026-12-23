@@ -37,12 +37,12 @@ func TestActions(t *testing.T) {
 		act  func(context.Context, *Service) error
 		want []string
 	}{
-		{"update lock", func(ctx context.Context, s *Service) error { return s.UpdateLock(ctx, "/fleet") }, []string{nixFlag + "flake update --flake /fleet"}},
+		{"update lock", func(ctx context.Context, s *Service) error { return s.UpdateLock(ctx, "/fleet", "/lock") }, []string{nixFlag + "flake update --flake /fleet --output-lock-file /lock"}},
 		{"sign", func(ctx context.Context, s *Service) error { return s.Sign(ctx, system, "/run/key") }, []string{nixFlag + "store sign --recursive --key-file /run/key " + string(system)}},
 		{"copy", func(ctx context.Context, s *Service) error { return s.Copy(ctx, system, "ada") }, []string{nixFlag + "copy --to ssh://ada " + string(system)}},
 		{"activate", func(ctx context.Context, s *Service) error { return s.Activate(ctx, system) }, []string{
 			"nix-env --profile /nix/var/nix/profiles/system --set " + string(system),
-			string(system) + "/bin/switch-to-configuration switch",
+			"systemd-run --unit ranka-switch --collect --quiet --wait --service-type exec " + string(system) + "/bin/switch-to-configuration switch",
 		}},
 	}
 	for _, test := range tests {
@@ -78,7 +78,7 @@ func TestHosts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := &recorder{output: test.output, failAt: test.failAt}
 
-			got, err := NewService(recorder.command).Hosts(t.Context(), ".")
+			got, err := NewService(recorder.command).Hosts(t.Context(), ".", "")
 
 			if (err != nil) != test.fails || !slices.Equal(got, test.want) {
 				t.Errorf("Hosts = %v, %v, want %v, failure %v", got, err, test.want, test.fails)
@@ -103,7 +103,7 @@ func TestBuildSystem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := &recorder{output: test.output, failAt: test.failAt}
 
-			got, err := NewService(recorder.command).BuildSystem(t.Context(), ".", "ada")
+			got, err := NewService(recorder.command).BuildSystem(t.Context(), ".", "", "ada")
 
 			if (err != nil) != test.fails || got != test.want {
 				t.Errorf("BuildSystem = %q, %v, want %q, failure %v", got, err, test.want, test.fails)
@@ -112,5 +112,17 @@ func TestBuildSystem(t *testing.T) {
 				t.Errorf("ran %q, want %q", recorder.lines[0], want)
 			}
 		})
+	}
+}
+
+func TestAnotherLock(t *testing.T) {
+	const lock = " --reference-lock-file /lock --no-write-lock-file"
+	hosts, build := &recorder{output: "[]"}, &recorder{output: string(system)}
+
+	if _, err := NewService(hosts.command).Hosts(t.Context(), ".", "/lock"); err != nil || !strings.HasSuffix(hosts.lines[0], lock) {
+		t.Errorf("Hosts ran %q, %v", hosts.lines, err)
+	}
+	if _, err := NewService(build.command).BuildSystem(t.Context(), ".", "/lock", "ada"); err != nil || !strings.HasSuffix(build.lines[0], lock) {
+		t.Errorf("BuildSystem ran %q, %v", build.lines, err)
 	}
 }

@@ -1,24 +1,31 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"sync"
 
 	"charm.land/log/v2"
 	"github.com/spf13/cobra"
 
 	"ranka/internal/application/nodes"
+	"ranka/internal/application/updates"
+	"ranka/internal/domain/nix"
 	"ranka/internal/infra/config"
+	"ranka/internal/infra/control"
 	"ranka/internal/infra/keys"
 	"ranka/internal/infra/network"
 )
 
-func nodeCommand() *cobra.Command {
+func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.SystemService) *cobra.Command {
 	var configFile string
 	command := &cobra.Command{
 		Use:   "node",
-		Short: "Run this machine's node, which keeps in touch with the rest of the fleet",
+		Short: "Run this machine's node, which takes part in the fleet's updates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(configFile)
@@ -40,14 +47,33 @@ func nodeCommand() *cobra.Command {
 			if err != nil {
 				return errors.Join(err, server.Close())
 			}
+			if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+				return errors.Join(err, server.Close())
+			}
+			orders, err := control.Listen(cfg.Socket)
+			if err != nil {
+				return errors.Join(err, server.Close())
+			}
+			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), connections, flakes, store, system)
+
+			var tasks sync.WaitGroup
+			defer tasks.Wait()
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			tasks.Go(func() { updater.Run(ctx) })
+			tasks.Go(func() { control.Serve(ctx, orders, updater.Order) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
-			if err := nodes.Run(cmd.Context(), connections, cfg.Fleet); err != nil {
+			if err := nodes.Run(ctx, connections, cfg.Fleet, updater.Receive); err != nil {
 				return fmt.Errorf("the node stopped: %w", err)
 			}
 			log.Info("Stopped the node")
 			return nil
 		},
 	}
-	command.Flags().StringVar(&configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
+	addConfigFlag(command, &configFile)
 	return command
+}
+
+func addConfigFlag(command *cobra.Command, configFile *string) {
+	command.Flags().StringVar(configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
 }
