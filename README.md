@@ -22,7 +22,7 @@ ranka is starting out, but it already updates a fleet. The `release/v0.1.0` bran
 
 - **A binary cache:** the leader builds and sends each system straight to its host.
 - **A CI server, webhook or poller:** an update starts only when someone runs `ranka update`.
-- **A scheduler:** to update every day, run `ranka update` from a systemd timer or anything else.
+- **A scheduler:** the NixOS module updates the fleet every day through a systemd timer, which `services.ranka.updateSchedule` changes or turns off. Without the module, run `ranka update` from anything else.
 - **A replacement for `nixos-rebuild`:** the hosts stay ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still works by hand.
 
 ## Trying it on a fleet
@@ -31,7 +31,7 @@ ranka is starting out, but it already updates a fleet. The `release/v0.1.0` bran
 2. Add ranka to the flake's inputs and `ranka.nixosModules.default` to every host.
 3. Declare the fleet in `services.ranka`, as [ARCHITECTURE.md](ARCHITECTURE.md#nixos-module) shows, with one node as the builder and the flake it builds, and switch every host.
 4. Let root on the builder log in over SSH as root to every other host, by the host's name (`ssh root@machado`), and connect once to accept each host key.
-5. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch.
+5. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
 
 ## Building it
 

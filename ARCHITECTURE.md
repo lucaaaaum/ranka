@@ -80,6 +80,7 @@ services.ranka = {
   keyFile = config.sops.secrets.ranka.path;
   openFirewall = true;             # default false
   flake = "github:machado/fleet";  # needed by the builder
+  updateSchedule = "daily";        # default; null for never
   nodes = {
     ada = {
       address = "ada.example.org:7265";
@@ -98,7 +99,9 @@ services.ranka = {
 
 The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
 
-With `systemd.enable = false` the module creates no service: it only installs ranka and writes the file, which then points straight at `keyFile`, and the user runs `ranka node` as root with any other supervisor. ranka itself does not depend on systemd to run, only to switch, as NixOS does: it stays in the foreground, logs to stderr and stops on SIGTERM.
+The builder also gets a systemd timer, `ranka-update`, which runs `ranka update` at the times `updateSchedule` gives, every day by default. The other nodes have none, so the fleet gets a single update each time. A time missed while the builder was off is made up for when it boots.
+
+With `systemd.enable = false` the module creates no service and no timer: it only installs ranka and writes the file, which then points straight at `keyFile`, and the user runs `ranka node` as root with any other supervisor. ranka itself does not depend on systemd to run, only to switch, as NixOS does: it stays in the foreground, logs to stderr and stops on SIGTERM.
 
 ## Network
 
@@ -150,7 +153,7 @@ Each node keeps this state in `/var/lib/ranka` (systemd's `StateDirectory`). On 
 
 The [update](#update) will start with a king that takes the stick and gets the round's number. The builder will send each node the king's signed order along with its system, and the node will check the order and the round before it switches.
 
-ranka uses only Nix itself: no Colmena, no binary cache, no CI server, webhook or polling, and no scheduler of its own. The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
+ranka uses only Nix itself: no Colmena, no binary cache, no CI server, webhook or polling, and no scheduler of its own: the module leaves that to a systemd timer. The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
 
 ### Catching up
 

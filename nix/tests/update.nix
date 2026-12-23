@@ -90,7 +90,9 @@ pkgs.testers.runNixOSTest {
     ada.wait_until_succeeds(
         "test $(journalctl --unit ranka --output cat | grep --count 'A node joined') -ge 2", timeout=60
     )
-    ada.succeed("ranka update")
+    ada.succeed("systemctl show --property TimersCalendar ranka-update.timer | grep '\\*-\\*-\\* 00:00:00'")
+    machado.fail("systemctl cat ranka-update.timer")
+    ada.succeed("systemctl start ranka-update.service")
     for name, machine in (("ada", ada), ("machado", machado)):
         machine.wait_until_succeeds(f"grep '^{name} two$' /nix/var/nix/profiles/system/motto", timeout=120)
   '';

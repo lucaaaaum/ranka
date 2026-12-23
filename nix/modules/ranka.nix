@@ -20,6 +20,8 @@ let
 
   builders = lib.attrNames (lib.filterAttrs (_: node: lib.elem "builder" node.roles) cfg.nodes);
 
+  scheduled = cfg.systemd.enable && cfg.updateSchedule != null && lib.elem cfg.node builders;
+
   configFile = (pkgs.formats.toml { }).generate "ranka.toml" (
     {
       inherit (cfg) node listen socket;
@@ -124,7 +126,8 @@ in
       default = true;
       description = ''
         Whether to run `ranka node` as a systemd service. Without it, the
-        module only installs ranka and writes its configuration, and running
+        module only installs ranka and writes its configuration, with no update on
+        a schedule, and running
         `ranka node`, as root, is up to you. It needs Nix and an SSH client in
         its PATH.
       '';
@@ -142,6 +145,18 @@ in
       description = ''
         Whether to open the port ranka listens on. Of two nodes, only one
         connects to the other, so every node must be reachable.
+      '';
+    };
+
+    updateSchedule = mkOption {
+      type = types.nullOr types.str;
+      default = "daily";
+      example = "Mon 04:00";
+      description = ''
+        When the fleet updates on its own, as a systemd calendar event (see
+        {manpage}`systemd.time(7)`), or `null` for never. Only the builder's
+        timer starts updates, so the fleet gets one each time. A time missed
+        while the builder was off is made up for when it boots.
       '';
     };
 
@@ -207,6 +222,24 @@ in
         LoadCredential = "key:${cfg.keyFile}";
         Restart = "on-failure";
         RestartSec = 5;
+      };
+    };
+
+    systemd.services.ranka-update = mkIf scheduled {
+      description = "Update of the whole fleet by ranka";
+      after = [ "ranka.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe cfg.package} update";
+      };
+    };
+
+    systemd.timers.ranka-update = mkIf scheduled {
+      description = "Schedule of the fleet's updates";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.updateSchedule;
+        Persistent = true;
       };
     };
   };
