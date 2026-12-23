@@ -28,7 +28,7 @@ Only listing and building are used so far, by `ranka build`; updating the lock, 
 
 ## Configuration
 
-`ranka node` reads a TOML file, `/etc/ranka/ranka.toml` unless `--config` gives another. Unknown keys and invalid values stop it, all reported at once.
+`ranka node` reads a TOML file, `/etc/ranka/ranka.toml` unless `--config` gives another. The [NixOS module](#nixos-module) generates it. Unknown keys and invalid values stop it, all reported at once.
 
 ```toml
 node = "ada"                     # this machine, one of the nodes below
@@ -49,6 +49,34 @@ public_key = "…"
 
 A node's id is the SHA-256 of its public key.
 
+## NixOS module
+
+The flake exposes `nixosModules.ranka` (also the default). The user declares the fleet once, in a module every host imports, and each host picks its own node by its host name:
+
+```nix
+services.ranka = {
+  enable = true;
+  keyFile = config.sops.secrets.ranka.path;
+  openFirewall = true;             # default false
+  nodes = {
+    ada = {
+      address = "ada.example.org:7265";
+      publicKey = "…";             # what ranka keygen printed
+    };
+    machado = {
+      address = "machado.example.org:7265";
+      publicKey = "…";
+    };
+  };
+};
+```
+
+`node`, `listen`, `heartbeatInterval` and `package` have defaults. A host the fleet does not declare, a malformed public key or a key file in the Nix store fails the evaluation.
+
+The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, hardened and under a dynamic user, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
+
+With `systemd.enable = false` the module creates no service: it only installs ranka and writes the file, which then points straight at `keyFile`, and the user runs `ranka node` with any other supervisor. ranka itself does not depend on systemd to run: it stays in the foreground, logs to stderr and stops on SIGTERM.
+
 ## Network
 
 `internal/domain/fleet` states what ranka needs from the network as the `Network` contract: run, send a message to a node, and tell a `Listener` when a node joins, sends a message or leaves. What concerns one node is told in order. `internal/infra/network` fulfills it with one TCP connection kept open between every two nodes.
@@ -61,7 +89,7 @@ A node's id is the SHA-256 of its public key.
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux` and runs the tests with at least 90% coverage. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots three nodes in virtual machines through the NixOS module (`checks.<system>.nixos-module`, Linux only). Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 
@@ -69,7 +97,7 @@ None of this is built yet. When a part is built, its text moves to a section abo
 
 ### Fleet
 
-The user declares the whole fleet in the flake, through a NixOS module that ranka's flake exposes: every node, its roles, its score and its public key. Building a node's system generates a local TOML file that ranka reads on that machine. The file lives in the Nix store, which anyone on the machine can read, so it never holds a private key, only the path to the key file sops-nix delivers.
+The [NixOS module](#nixos-module) also takes each node's roles and score.
 
 ### Roles
 

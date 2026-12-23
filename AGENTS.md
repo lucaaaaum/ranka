@@ -23,7 +23,7 @@ This file holds what applies to every change. The rest lives in an `AGENTS.md` i
 |---|---|
 | `cmd/ranka/AGENTS.md` | The program: its commands, how `main` and `run` are shaped, and what the tests cover. |
 | `internal/AGENTS.md` | The DDD layers, and how the code reaches Nix. |
-| `nix/AGENTS.md` | The flake's shells, its package and its pinned inputs. |
+| `nix/AGENTS.md` | The flake's shells, its package, its NixOS module and its pinned inputs. |
 | `.agents/skills/release/SKILL.md` | Branches, versions, CI and the release workflow. |
 
 The skills follow the open [Agent Skills](https://agentskills.io) format. `.claude/skills/` only links to them, for Claude Code, which does not read `.agents/skills/`; `.gemini/settings.json` only tells Gemini CLI to read `AGENTS.md`. Keep every instruction in the neutral files.
@@ -40,6 +40,7 @@ go mod tidy && go mod vendor       # after changing a dependency; vendor/ is com
 go test ./...
 .github/scripts/coverage.sh       # run the tests and measure the coverage (--require fails below the minimum)
 nix build .#ranka                  # build the static ranka binary into result/
+nix build .#checks.x86_64-linux.nixos-module  # boot the nodes in virtual machines
 nixfmt flake.nix nix/              # format the Nix files
 ```
 
