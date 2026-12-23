@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"context"
+	"crypto/ed25519"
 	"io"
 	"os"
 	"strings"
@@ -14,25 +15,50 @@ import (
 
 type fakeNetwork struct {
 	fleet.Network
-	node fleet.NodeId
+	run func(ctx context.Context, listener fleet.Listener)
 }
 
 func (n fakeNetwork) Run(ctx context.Context, listener fleet.Listener) error {
-	listener.Joined(n.node)
-	listener.Received(n.node, []byte("hello"))
-	listener.Opened(ctx, n.node, nil)
-	listener.Left(n.node)
+	n.run(ctx, listener)
 	return nil
 }
 
-func TestRunLogsNodesByName(t *testing.T) {
+func TestPresence(t *testing.T) {
 	var logs strings.Builder
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	ada := fleet.Node{Name: "ada"}
+	ada := fleet.Node{Name: "ada", PublicKey: ed25519.PublicKey("a")}
+	machado := fleet.Node{Name: "machado", PublicKey: ed25519.PublicKey("m")}
+	grace := fleet.Node{Name: "grace", PublicKey: ed25519.PublicKey("g")}
+	presence := NewPresence(machado, fleet.Fleet{ada, machado, grace})
+	expect := func(moment string, adaConnected bool) fleet.Connection {
+		t.Helper()
+		status := presence.Status()
+		if status.Self.Name != "machado" || len(status.Connections) != 2 || status.Connections[0].Node.Name != "ada" || status.Connections[1].Node.Name != "grace" {
+			t.Fatalf("%s, Status = %+v", moment, status)
+		}
+		if status.Connections[0].Connected != adaConnected || status.Connections[1].Connected {
+			t.Errorf("%s, Status = %+v, want ada connected: %v, and grace not", moment, status, adaConnected)
+		}
+		return status.Connections[0]
+	}
 	var received, opened string
+	network := fakeNetwork{run: func(ctx context.Context, listener fleet.Listener) {
+		started := expect("at the start", false)
+		listener.Joined(ada.Id())
+		joined := expect("once ada joined", true)
+		listener.Received(ada.Id(), []byte("hello"))
+		listener.Opened(ctx, ada.Id(), nil)
+		listener.Left(ada.Id())
+		left := expect("once ada left", false)
+		if !joined.Since.After(started.Since) || !left.Since.After(joined.Since) {
+			t.Errorf("ada changed at %v, %v and %v", started.Since, joined.Since, left.Since)
+		}
+	}}
 
-	if err := Run(t.Context(), fakeNetwork{node: ada.Id()}, fleet.Fleet{ada}, func(from fleet.Node, message []byte) { received = string(from.Name) + ": " + string(message) }, func(_ context.Context, from fleet.Node, _ io.ReadWriteCloser) { opened = string(from.Name) }); err != nil {
+	receive := func(from fleet.Node, message []byte) { received = string(from.Name) + ": " + string(message) }
+	serve := func(_ context.Context, from fleet.Node, _ io.ReadWriteCloser) { opened = string(from.Name) }
+	if err := presence.Run(t.Context(), network, receive, serve); err != nil {
 		t.Fatal(err)
 	}
 

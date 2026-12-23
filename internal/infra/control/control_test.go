@@ -7,11 +7,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"ranka/internal/domain/fleet"
 )
+
+var known = fleet.Status{
+	Self: fleet.Node{Name: "ada", Roles: []fleet.Role{fleet.Builder}},
+	Connections: []fleet.Connection{
+		{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Connected: true, Since: time.Unix(1, 0).UTC()},
+	},
+}
 
 func serve(t *testing.T, path string, update func() error) {
 	t.Helper()
@@ -21,7 +31,7 @@ func serve(t *testing.T, path string, update func() error) {
 	}
 	var serving sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
-	serving.Go(func() { Serve(ctx, server, update) })
+	serving.Go(func() { Serve(ctx, server, update, func() fleet.Status { return known }) })
 	t.Cleanup(func() { cancel(); serving.Wait() })
 }
 
@@ -42,6 +52,39 @@ func TestRequestUpdate(t *testing.T) {
 	}
 	if err := RequestUpdate(t.Context(), path); err == nil || err.Error() != "busy" {
 		t.Errorf("RequestUpdate = %v, want the node's reason", err)
+	}
+}
+
+func TestRequestStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "socket")
+	if _, err := RequestStatus(t.Context(), path); err == nil {
+		t.Error("RequestStatus without a node gave no error")
+	}
+	serve(t, path, nil)
+
+	if status, err := RequestStatus(t.Context(), path); err != nil || !reflect.DeepEqual(status, known) {
+		t.Errorf("RequestStatus = %+v, %v, want %+v", status, err, known)
+	}
+}
+
+func TestRequestStatusFromAStrangeNode(t *testing.T) {
+	for _, reply := range []string{"", "unknown order\n"} {
+		path := filepath.Join(t.TempDir(), "socket")
+		server, err := Listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		go func() {
+			if conn, err := server.Accept(); err == nil {
+				readLine(conn)
+				fmt.Fprint(conn, reply)
+				conn.Close()
+			}
+		}()
+		if _, err := RequestStatus(t.Context(), path); err == nil {
+			t.Errorf("RequestStatus answered with %q gave no error", reply)
+		}
 	}
 }
 
@@ -111,7 +154,7 @@ func TestServeStopsWithItsSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.Close()
-	Serve(t.Context(), server, nil)
+	Serve(t.Context(), server, nil, nil)
 }
 
 func TestListen(t *testing.T) {

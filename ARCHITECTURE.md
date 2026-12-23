@@ -14,6 +14,8 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka update` orders an update of the whole fleet from this machine's node, and returns once the node accepts the order, not when the update is done. The [Update](#update) section tells what follows.
 
+`ranka status` shows the fleet as this machine's node sees it: how many of the other nodes are connected to it, then each one's role, address, state and for how long. A node never seen since ranka started has been disconnected since then. It does not tell how the other nodes are connected among themselves. Like `ranka update`, it needs root; it fails at once when the node is not running.
+
 `ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. It logs those that join and leave, takes orders and carries out updates. It must run as root, which switching systems requires.
 
 ## Layers
@@ -43,7 +45,7 @@ flake = "github:machado/fleet"   # what the fleet is built from; only the builde
 push_lock = true                 # default; commit the updated lock to the flake's repository
 repository = "https://…"         # where to push it; by default, taken from flake
 state_dir = "/var/lib/ranka"     # default
-socket = "/run/ranka/ranka.sock" # default; where ranka update reaches the node
+socket = "/run/ranka/ranka.sock" # default; where the other commands reach the node
 
 [[nodes]]
 name = "ada"                     # its host in nixosConfigurations
@@ -63,7 +65,7 @@ A node's id is the SHA-256 of its public key.
 
 `internal/application/updates` holds a node's part in an update:
 
-1. `ranka update` reaches the machine's node through a Unix socket (`internal/infra/control`), which only root can write to. Any node takes the order.
+1. `ranka update` reaches the machine's node through a Unix socket (`internal/infra/control`), which only root can write to, and which `ranka status` uses too. Any node takes the order.
 2. The node passes it on to the builder through the network, or carries it out when it is the builder. Without a builder, or with it unreachable, the order fails. A builder already updating drops it.
 3. The builder writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory, after cloning the flake's repository.
 4. The builder builds every `nixosConfigurations.<host>` with that lock. If one fails, no node gets anything and the repository keeps its lock.
@@ -123,7 +125,7 @@ With `systemd.enable = false` the module creates no service and no timer: it onl
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and `checks.<system>.update` updates two from end to end. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status, and `checks.<system>.update` updates two from end to end. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 

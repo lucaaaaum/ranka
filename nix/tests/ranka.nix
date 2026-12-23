@@ -58,8 +58,13 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("ranka.service")
         logs(machine, "A node joined")
 
+    ada.succeed("ranka status | grep 'machado .* connected'")
+    ada.fail("su nobody -s /bin/sh -c 'ranka status'")
+
     machado.systemctl("stop ranka.service")
     logs(ada, "A node left")
+    ada.succeed("ranka status | grep 'machado .* disconnected'")
+    machado.fail("ranka status")
 
     machado.systemctl("start ranka.service")
     logs(ada, "A node joined", times=2)
@@ -71,5 +76,8 @@ pkgs.testers.runNixOSTest {
     grace.fail("systemctl cat ranka.service")
     grace.execute("ranka node >&2 &")
     logs(ada, "A node joined node=grace")
+    print(ada.succeed("ranka status"))
+    ada.succeed("ranka status | grep 'connected to 1 of the 2 other nodes'")
+    grace.succeed("ranka status | grep 'ada .* connected'")
   '';
 }

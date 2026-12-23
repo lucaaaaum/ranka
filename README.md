@@ -6,7 +6,7 @@ ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` 
 
 ## Status
 
-ranka is starting out, but it already updates a fleet. The `release/v0.1.0` branch holds the project's foundations: the flake, CI, the release workflow and a CLI that, besides `ranka version` and `ranka help`, has `ranka update`, which updates the whole fleet, `ranka build`, which builds the system of every host of a flake on the local machine, `ranka keygen`, which creates a node's key pair, and `ranka node`, which keeps the nodes in touch with each other. A NixOS module declares the fleet and runs `ranka node` on every host. There are no kings, rounds or signed orders yet: any node of the fleet can start an update. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
+ranka is starting out, but it already updates a fleet. v0.1.0 holds the project's foundations: the flake, CI, the release workflow and a CLI that, besides `ranka version` and `ranka help`, has `ranka update`, which updates the whole fleet, `ranka status`, which shows the nodes connected to this one, `ranka build`, which builds the system of every host of a flake on the local machine, `ranka keygen`, which creates a node's key pair, and `ranka node`, which keeps the nodes in touch with each other. A NixOS module declares the fleet and runs `ranka node` on every host. There are no kings, rounds or signed orders yet: any node of the fleet can start an update. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
 
 ## How it will work
 
@@ -31,7 +31,8 @@ ranka is starting out, but it already updates a fleet. The `release/v0.1.0` bran
 2. Add ranka to the flake's inputs and `ranka.nixosModules.default` to every host.
 3. Declare the fleet in `services.ranka`, as [ARCHITECTURE.md](ARCHITECTURE.md#nixos-module) shows, with one node as the builder and the flake it builds, and switch every host.
 4. Let root on the builder push to the flake's repository, for example with a deploy key that can write, since each update commits its `flake.lock` there. `services.ranka.pushLock = false` turns that off.
-5. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
+5. Run `sudo ranka status` on any host to see which nodes it is connected to.
+6. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
 
 ## Building it
 
