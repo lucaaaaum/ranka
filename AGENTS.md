@@ -4,15 +4,15 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Project
 
-ranka is a single Go binary that keeps a fleet of NixOS hosts on the same `flake.lock`. `ranka update`, run on any node, travels through the fleet breadth first until it reaches the leader, the first live node of a hierarchy the user sets (or, without one, the order in which the nodes connected); the leader updates `flake.lock`, builds every `nixosConfigurations.<host>` and sends each node its built system to switch to. ranka uses no binary cache, no CI server, webhook or polling, and does no scheduling of its own.
+ranka is a single Go binary that keeps a fleet of NixOS hosts on the same `flake.lock`. The fleet is declared in the flake, and every node has one or more roles: a king (any number of them) decides to update or roll back, a builder builds every `nixosConfigurations.<host>` and sends each node its system, and a peasant only receives updates. A king that runs `ranka update` takes the talking stick, which keeps every other node quiet until the update completes; each update is a numbered round, signed by the king, that a node applies only once. ranka uses no binary cache, no CI server, webhook or polling, and does no scheduling of its own. [ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
 
 Every behavior a user could reasonably want another way is configurable, but ships with a default good enough that an ordinary user never has to touch it. When a behavior is decided, pick that default first, and add the setting that changes it to the roadmap when it is not built at once.
 
-[ROADMAP.md](ROADMAP.md) lists what will be done, one line per item, with no explanations; questions still open are `Decide:` items, and only the user closes them. [ARCHITECTURE.md](ARCHITECTURE.md) describes only what is implemented.
+[ROADMAP.md](ROADMAP.md) lists what will be done, one line per item, with no explanations; questions still open are `Decide:` items, and only the user closes them. [ARCHITECTURE.md](ARCHITECTURE.md) describes what is implemented, and, in its Design section, what is decided but not built yet.
 
 After every code change, reread ARCHITECTURE.md and ROADMAP.md and bring them in line with the code:
 
-- Update ARCHITECTURE.md wherever the change adds, alters or removes something it describes, and update this file, or the nested `AGENTS.md` or skill that holds it, when the change affects a convention.
+- Update ARCHITECTURE.md wherever the change adds, alters or removes something it describes; when the change builds something from its Design section, move that text to the section that describes the code, and update this file, or the nested `AGENTS.md` or skill that holds it, when the change affects a convention.
 - When the change ships a roadmap item, check it (`- [x]`) instead of removing it. Remove an entry only when it is dropped for good and will never be implemented.
 
 ## Where the conventions live

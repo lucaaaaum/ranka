@@ -2,7 +2,7 @@
 
 reliable nix multi-host flake.lock updater
 
-ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` on any host, and the request travels through the fleet until it reaches the leader, which updates the lock, builds every host's system and sends each host its own, ready to switch to.
+ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` on a host allowed to start updates, and ranka updates the lock, builds every host's system and sends each host its own, ready to switch to.
 
 ## Status
 
@@ -10,10 +10,13 @@ ranka is starting out. The `release/v0.1.0` branch holds the project's foundatio
 
 ## How it will work
 
-1. Every node keeps in touch with the others, through a connection kept open or a ping every few seconds.
-2. The user sets a hierarchy of nodes. Without one, the order in which the nodes connected to the network is the hierarchy.
-3. `ranka update` on any node asks "am I the leader?". A node that is not passes the question on to the nodes it knows, breadth first, until it reaches the leader.
-4. The leader updates `flake.lock`, builds every `nixosConfigurations.<host>` and tells each node, one by one, to update, sending it its built system.
+1. The whole fleet is declared in the flake: every node, its roles, its score and its public key.
+2. Each node is a king (it decides to update or roll back, and there can be several), a builder (it builds the systems and sends them out), a peasant (it only receives updates), or more than one of these.
+3. A king that runs `ranka update` takes the talking stick, and every other node stays quiet until the update completes.
+4. The king updates `flake.lock` and sends the flake to the builder, which builds every `nixosConfigurations.<host>` and sends each node its system with the king's signed order.
+5. A node that was off catches up when it comes back, asking any other node for the order it missed.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
 
 ## What ranka is not
 
