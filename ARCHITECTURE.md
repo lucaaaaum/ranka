@@ -14,7 +14,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka update` orders an update of the whole fleet from this machine's node, and returns once the node accepts the order, not when the update is done. The [Update](#update) section tells what follows.
 
-`ranka status` shows the fleet as this machine's node sees it: how many of the other nodes are connected to it, then each one's role, address, state and for how long. A node never seen since ranka started has been disconnected since then. It does not tell how the other nodes are connected among themselves. Like `ranka update`, it needs root; it fails at once when the node is not running.
+`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes, then each other node's role, address, state and for how long, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. It does not tell how the other nodes are connected among themselves. Like `ranka update`, it needs root; it fails at once when the node is not running.
 
 `ranka node` runs the machine's node until it is stopped. It reads the configuration and the private key, checks that the key is the one the fleet declares for this node, and keeps in touch with the other nodes. It logs those that join and leave, takes orders and carries out updates. It must run as root, which switching systems requires.
 
