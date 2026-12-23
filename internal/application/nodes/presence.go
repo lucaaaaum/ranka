@@ -110,7 +110,12 @@ func (p *Presence) ownReport() report {
 	}
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	own := report{System: system}
+	own := report{System: system, Connected: []fleet.NodeId{}}
+	for _, other := range p.others {
+		if other.connected {
+			own.Connected = append(own.Connected, other.node.Id())
+		}
+	}
 	if len(p.activities) > 0 {
 		own.Activity = *p.activities[len(p.activities)-1]
 	}
@@ -166,6 +171,7 @@ func (p *Presence) Status() fleet.Status {
 		Since:     p.started,
 		Update:    p.latest.StateOf(p.self.Name, own.System),
 		Activity:  own.Activity,
+		Peers:     p.namesOf(own.Connected),
 	}}
 	for _, other := range p.others {
 		status = append(status, fleet.NodeStatus{
@@ -174,9 +180,27 @@ func (p *Presence) Status() fleet.Status {
 			Since:     other.since,
 			Update:    p.latest.StateOf(other.node.Name, other.report.System),
 			Activity:  other.report.Activity,
+			Peers:     p.namesOf(other.report.Connected),
 		})
 	}
 	return status
+}
+
+// namesOf leaves out the nodes that this one does not have in its fleet, and
+// keeps nil as it is.
+func (p *Presence) namesOf(ids []fleet.NodeId) []nix.Host {
+	if ids == nil {
+		return nil
+	}
+	names := []nix.Host{}
+	for _, id := range ids {
+		if node, found := p.nodes[id]; found {
+			names = append(names, node.Name)
+		} else if id == p.self.Id() {
+			names = append(names, p.self.Name)
+		}
+	}
+	return names
 }
 
 // listener records and logs what happens to the other nodes.
@@ -222,11 +246,13 @@ func (l listener) Received(from fleet.NodeId, message []byte) {
 func (l listener) Left(node fleet.NodeId) {
 	l.change(node, func(other *other) {
 		other.connected, other.since = false, time.Now()
+		other.report.Connected = nil
 		// Nobody knows how what it was doing ended.
 		if other.report.Activity != fleet.Idle {
 			other.report = report{}
 		}
 	})
+	l.signal()
 	log.Warn("A node left", "node", l.nodes[node].Name)
 }
 

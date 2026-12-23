@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"ranka/internal/domain/fleet"
+	"ranka/internal/domain/nix"
 )
 
 var known = fleet.Status{
-	{Node: fleet.Node{Name: "ada", Roles: []fleet.Role{fleet.Builder}}, Connected: true, Since: time.Unix(1, 0).UTC(), Update: fleet.Outdated, Activity: fleet.Switching},
+	{Node: fleet.Node{Name: "ada", Roles: []fleet.Role{fleet.Builder}}, Connected: true, Since: time.Unix(1, 0).UTC(), Update: fleet.Outdated, Activity: fleet.Switching, Peers: []nix.Host{}},
 	{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Since: time.Unix(2, 0).UTC(), Update: fleet.Unknown},
 }
 
