@@ -15,39 +15,49 @@ import (
 )
 
 func TestStatusOfTheNode(t *testing.T) {
-	key := filepath.Join(t.TempDir(), "key")
-	path := writeConfig(t, key, keygen(t, key), "127.0.0.1:0")
-	if err := run(t.Context(), []string{"status", "--config", path}, io.Discard, io.Discard, fakeNix); err == nil {
-		t.Error("status without a node gave no error")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := make(chan error)
-	go func() { stopped <- run(ctx, []string{"node", "--config", path}, io.Discard, io.Discard, fakeNix) }()
-
+	path := startNode(t)
 	var stdout strings.Builder
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err := run(t.Context(), []string{"status", "--config", path}, &stdout, io.Discard, fakeNix)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := run(t.Context(), []string{"status", "--config", path}, &stdout, io.Discard, fakeNix); err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), "● this node") || strings.Contains(stdout.String(), "\x1b") {
 		t.Errorf("status printed %q", stdout.String())
 	}
-	cancel()
-	if err := <-stopped; err != nil {
-		t.Errorf("node = %v", err)
+}
+
+// startNode runs a node until the test ends, and gives its configuration once
+// it answers.
+func startNode(t *testing.T) string {
+	t.Helper()
+	key := filepath.Join(t.TempDir(), "key")
+	path := writeConfig(t, key, keygen(t, key), "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan error)
+	go func() { stopped <- run(ctx, []string{"node", "--config", path}, io.Discard, io.Discard, fakeNix) }()
+
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Errorf("node = %v", err)
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		err := run(t.Context(), []string{"status", "--config", path}, io.Discard, io.Discard, fakeNix)
+		if err == nil {
+			return path
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestStatusWithoutAConfiguration(t *testing.T) {
-	if err := run(t.Context(), []string{"status", "--config", filepath.Join(t.TempDir(), "missing")}, io.Discard, io.Discard, fakeNix); err == nil {
-		t.Error("status gave no error")
+func TestStatusWithoutANode(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	for _, config := range []string{writeConfig(t, key, keygen(t, key), "127.0.0.1:0"), filepath.Join(t.TempDir(), "missing")} {
+		if err := run(t.Context(), []string{"status", "--config", config}, io.Discard, io.Discard, fakeNix); err == nil {
+			t.Errorf("status with %s gave no error", config)
+		}
 	}
 }
 

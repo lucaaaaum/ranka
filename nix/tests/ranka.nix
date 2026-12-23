@@ -80,5 +80,11 @@ pkgs.testers.runNixOSTest {
     print(ada.succeed("ranka status"))
     ada.succeed("ranka status | grep 'Connected to 1 other node, 1 disconnected'")
     grace.succeed("ranka status | grep 'ada .* connected'")
+
+    ada.wait_until_succeeds("ranka nodes grace list | grep 'ada .*ada:7265'", timeout=60)
+    ada.succeed("ranka nodes list | grep 'grace .*1 node .*machado'")
+    ada.succeed("ranka nodes list | grep 'machado .*unknown'")
+    ada.fail("ranka nodes capitu list")
+    print(ada.succeed("ranka nodes list; ranka nodes grace list"))
   '';
 }

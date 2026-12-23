@@ -18,6 +18,8 @@ type NodeStatus struct {
 	Since    time.Time
 	Update   UpdateState
 	Activity Activity
+	// Peers are the nodes this one is connected to, or nil when it is unknown.
+	Peers []nix.Host
 }
 
 // UpdateState tells whether a node runs what the last update built for it.

@@ -112,7 +112,7 @@ func expect(t *testing.T, presence *Presence, moment string, want ...fleet.NodeS
 		got[i].Since = time.Time{}
 	}
 	same := func(a, b fleet.NodeStatus) bool {
-		return a.Node.Name == b.Node.Name && a.Connected == b.Connected && a.Update == b.Update && a.Activity == b.Activity
+		return a.Node.Name == b.Node.Name && a.Connected == b.Connected && a.Update == b.Update && a.Activity == b.Activity && (a.Peers == nil) == (b.Peers == nil) && slices.Equal(a.Peers, b.Peers)
 	}
 	if !slices.EqualFunc(got, want, same) {
 		t.Errorf("%s, Status = %+v, want %+v", moment, got, want)
@@ -154,23 +154,25 @@ func TestStatusFollowsTheOtherNodes(t *testing.T) {
 	m := &machine{system: oldSystem}
 	presence := NewPresence(machado, members, m, m)
 	run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
-		self := fleet.NodeStatus{Node: machado, Connected: true, Update: fleet.Unknown}
+		self := fleet.NodeStatus{Node: machado, Connected: true, Update: fleet.Unknown, Peers: []nix.Host{}}
 		away := fleet.NodeStatus{Node: grace, Update: fleet.Unknown}
 		expect(t, presence, "at the start", self, fleet.NodeStatus{Node: ada, Update: fleet.Unknown}, away)
 
 		listener.Joined(ada.Id())
-		listener.Received(ada.Id(), report{System: oldSystem, Activity: fleet.Sending, Latest: fleet.Systems{"ada": newSystem, "machado": oldSystem, "grace": newSystem}}.encode())
-		self.Update = fleet.Updated
-		expect(t, presence, "while the builder sends", self, fleet.NodeStatus{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Sending}, away)
+		listener.Received(ada.Id(), report{System: oldSystem, Activity: fleet.Sending, Connected: []fleet.NodeId{machado.Id(), grace.Id(), "stranger"}, Latest: fleet.Systems{"ada": newSystem, "machado": oldSystem, "grace": newSystem}}.encode())
+		self.Update, self.Peers = fleet.Updated, []nix.Host{"ada"}
+		builder := fleet.NodeStatus{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Sending, Peers: []nix.Host{"machado", "grace"}}
+		expect(t, presence, "while the builder sends", self, builder, away)
 
 		listener.Joined(grace.Id())
 		listener.Received(grace.Id(), report{System: oldSystem, Latest: fleet.Systems{"machado": newSystem}}.encode())
+		self.Peers = []nix.Host{"ada", "grace"}
 		away = fleet.NodeStatus{Node: grace, Connected: true, Update: fleet.Outdated}
-		expect(t, presence, "with the report of a node that is not the builder", self, fleet.NodeStatus{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Sending}, away)
+		expect(t, presence, "with the report of a node that is not the builder", self, builder, away)
 
 		listener.Left(ada.Id())
 		listener.Left(grace.Id())
-		away.Connected = false
+		away.Connected, self.Peers = false, []nix.Host{}
 		expect(t, presence, "once both left", self, fleet.NodeStatus{Node: ada, Update: fleet.Unknown}, away)
 	})
 }
@@ -183,10 +185,10 @@ func TestBuilderRemembersTheLastUpdate(t *testing.T) {
 	endSwitching := presence.Begin(fleet.Switching)
 	presence.Built(fleet.Systems{"ada": newSystem})
 	endBuilding()
-	expect(t, presence, "while it switches", append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Switching}}, others...)...)
+	expect(t, presence, "while it switches", append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Switching, Peers: []nix.Host{}}}, others...)...)
 	m.switchTo(newSystem)
 	endSwitching()
-	updated := append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Updated}}, others...)
+	updated := append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Updated, Peers: []nix.Host{}}}, others...)
 	expect(t, presence, "once it switched", updated...)
 	expect(t, NewPresence(ada, members, m, m), "after a restart", updated...)
 
@@ -211,19 +213,25 @@ func TestNodeReportsItsChanges(t *testing.T) {
 				t.Errorf("%s, sent %q, want %q", moment, sent, messages)
 			}
 		}
+		peers := []fleet.NodeId{ada.Id()}
 		run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
 			listener.Joined(ada.Id())
-			expectSent("when a node joins", report{System: oldSystem})
+			expectSent("when a node joins", report{System: oldSystem, Connected: peers})
 			end := presence.Begin(fleet.Switching)
-			expectSent("when a switch begins", report{System: oldSystem, Activity: fleet.Switching})
+			expectSent("when a switch begins", report{System: oldSystem, Connected: peers, Activity: fleet.Switching})
 			m.switchTo(newSystem)
 			end()
-			expectSent("when the switch ends", report{System: newSystem})
+			expectSent("when the switch ends", report{System: newSystem, Connected: peers})
 			time.Sleep(2 * checkInterval)
 			expectSent("with nothing new")
 			m.switchTo(oldSystem)
 			time.Sleep(checkInterval)
-			expectSent("after a switch without ranka", report{System: oldSystem})
+			expectSent("after a switch without ranka", report{System: oldSystem, Connected: peers})
+			listener.Joined(grace.Id())
+			peers = append(peers, grace.Id())
+			expectSent("when another node joins", report{System: oldSystem, Connected: peers})
+			listener.Left(grace.Id())
+			expectSent("when it leaves", report{System: oldSystem, Connected: peers[:1]})
 		})
 	})
 }

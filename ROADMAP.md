@@ -53,8 +53,8 @@
 - [x] `ranka status`: shows the state of the network and the connections of the node it runs on.
 - [x] `ranka status` drawn with charmbracelet's lipgloss.
 - [x] `ranka status` shows which nodes are updated, outdated or in the middle of an update, starting with the node it runs on.
-- [ ] `ranka nodes list`: lists every node and how many nodes each one is connected to.
-- [ ] `ranka nodes <node> list`: lists the nodes that node is connected to.
+- [x] `ranka nodes list`: lists every node and how many nodes each one is connected to.
+- [x] `ranka nodes <node> list`: lists the nodes that node is connected to.
 
 ### Reading the state from other programs
 

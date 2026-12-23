@@ -16,6 +16,8 @@ type report struct {
 	// System is the one the node runs, empty when it could not tell.
 	System   nix.StorePath  `json:"system,omitempty"`
 	Activity fleet.Activity `json:"activity,omitempty"`
+	// Connected is missing from the reports of the versions that do not tell it.
+	Connected []fleet.NodeId `json:"connected"`
 	// Latest is what the last update built, which only the builder knows.
 	Latest fleet.Systems `json:"latest,omitempty"`
 }

@@ -83,5 +83,5 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 }
 
 func addConfigFlag(command *cobra.Command, configFile *string) {
-	command.Flags().StringVar(configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
+	command.PersistentFlags().StringVar(configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
 }

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
 	"charm.land/tone"
 	"github.com/spf13/cobra"
 
@@ -41,30 +40,20 @@ func statusCommand() *cobra.Command {
 }
 
 func renderStatus(status fleet.Status, now time.Time) string {
-	muted := lipgloss.NewStyle().Foreground(tone.Squid)
-	nodes := table.New().
-		Headers("NODE", "ROLE", "ADDRESS", "STATE", "FOR", "SYSTEM").
-		Border(lipgloss.RoundedBorder()).
-		BorderStyle(muted).
-		BorderColumn(false).
-		StyleFunc(func(row, column int) lipgloss.Style {
-			cell := lipgloss.NewStyle().Padding(0, 1)
-			switch {
-			case row == table.HeaderRow:
-				return cell.Inherit(muted).Bold(true)
-			case column == 0 && row == 0:
-				return cell.Bold(true).Foreground(tone.Charple)
-			case column == 0:
-				return cell.Bold(true)
-			case column == 3:
-				return cell.Foreground(connectionColor(status[row].Connected))
-			case column == 5:
-				_, color := describeSystem(status[row])
-				return cell.Foreground(color)
-			default:
-				return cell
-			}
-		})
+	nodes := newTable([]string{"NODE", "ROLE", "ADDRESS", "STATE", "FOR", "SYSTEM"}, func(row, column int) lipgloss.Style {
+		style := lipgloss.NewStyle()
+		switch {
+		case column == 0 && row == 0:
+			return style.Foreground(tone.Charple)
+		case column == 3:
+			return style.Foreground(connectionColor(status[row].Connected))
+		case column == 5:
+			_, color := describeSystem(status[row])
+			return style.Foreground(color)
+		default:
+			return style
+		}
+	})
 	for i, node := range status {
 		system, _ := describeSystem(node)
 		nodes.Row(string(node.Node.Name), rolesOf(node.Node), node.Node.Address, describeConnection(node, i == 0), formatDuration(now.Sub(node.Since)), system)
@@ -180,8 +169,4 @@ func summarizeSystems(status fleet.Status) string {
 		summary, color = "Some nodes have not told which system they run", tone.Squid
 	}
 	return lipgloss.NewStyle().Foreground(color).Render(summary)
-}
-
-func page(lines ...string) string {
-	return lipgloss.NewStyle().Margin(1, 2, 0).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }

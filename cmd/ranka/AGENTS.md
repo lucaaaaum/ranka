@@ -1,6 +1,6 @@
 # cmd/ranka: the program
 
-`cmd/ranka` is the ranka CLI, on cobra and fang. It answers `ranka version` (`version.go`), `ranka update` (`update.go`), `ranka status` (`status.go`), `ranka build` (`build.go`), `ranka node` (`node.go`), `ranka keygen` (`keygen.go`) and the help and completion that cobra and fang bring.
+`cmd/ranka` is the ranka CLI, on cobra and fang. It answers `ranka version` (`version.go`), `ranka update` (`update.go`), `ranka status` (`status.go`), `ranka nodes` (`nodes.go`), `ranka build` (`build.go`), `ranka node` (`node.go`), `ranka keygen` (`keygen.go`) and the help and completion that cobra and fang bring.
 
 - `main` holds a single statement: it passes what it takes from the process to `run` and exits with the status `exitCode` gives for the error, which fang has already reported. Keep it that way, so every line but that one is covered by tests.
 - `run` takes everything it needs from the process as parameters (context, arguments, writers, and the function that runs programs), so the tests call it directly with fakes. It is also where the services are made and handed to the commands.
