@@ -5,7 +5,7 @@
 }:
 buildGo127Module rec {
   pname = "ranka";
-  version = "dev";
+  version = "0.1.0";
   inherit src;
   vendorHash = null;
   subPackages = [ "cmd/ranka" ];
