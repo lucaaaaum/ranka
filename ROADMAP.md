@@ -51,6 +51,16 @@
 - [x] Setting: the interval between heartbeats.
 - [ ] Setting: a ping every few seconds instead of a connection kept open, for the whole fleet.
 - [x] `ranka status`: shows the state of the network and the connections of the node it runs on.
+- [x] `ranka status` drawn with charmbracelet's lipgloss.
+- [x] `ranka status` shows which nodes are updated, outdated or in the middle of an update, starting with the node it runs on.
+- [x] `ranka nodes list`: lists every node and how many nodes each one is connected to.
+- [x] `ranka nodes <node> list`: lists the nodes that node is connected to.
+
+### Reading the state from other programs
+
+- [x] `ranka status --json`: the same state, for scripts.
+- [x] A local Unix socket, only to read, that sends the state as a line of JSON when a program connects and at every change, so any program can follow it without root and without polling.
+- [x] Setting: the group that may read that socket; by default, none.
 
 ### Node order
 

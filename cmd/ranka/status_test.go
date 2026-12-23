@@ -1,91 +1,165 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"charm.land/lipgloss/v2"
 
 	"ranka/internal/domain/fleet"
 )
 
 func TestStatusOfTheNode(t *testing.T) {
+	path := startNode(t)
+	var stdout strings.Builder
+	if err := run(t.Context(), []string{"status", "--config", path}, &stdout, io.Discard, fakeNix); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "● this node") || strings.Contains(stdout.String(), "\x1b") {
+		t.Errorf("status printed %q", stdout.String())
+	}
+}
+
+func TestStatusForPrograms(t *testing.T) {
+	path := startNode(t)
+	var printed strings.Builder
+	if err := run(t.Context(), []string{"status", "--json", "--config", path}, &printed, io.Discard, fakeNix); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("unix", filepath.Join(filepath.Dir(path), "status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	followed, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || followed != printed.String() || !strings.Contains(followed, `"name":"ada","self":true`) {
+		t.Errorf("the socket gave %q, %v, and --json %q", followed, err, printed.String())
+	}
+}
+
+// startNode runs a node until the test ends, and gives its configuration once
+// it answers.
+func startNode(t *testing.T) string {
+	t.Helper()
 	key := filepath.Join(t.TempDir(), "key")
 	path := writeConfig(t, key, keygen(t, key), "127.0.0.1:0")
-	if err := run(t.Context(), []string{"status", "--config", path}, io.Discard, io.Discard, fakeNix); err == nil {
-		t.Error("status without a node gave no error")
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error)
 	go func() { stopped <- run(ctx, []string{"node", "--config", path}, io.Discard, io.Discard, fakeNix) }()
 
-	var stdout strings.Builder
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err := run(t.Context(), []string{"status", "--config", path}, &stdout, io.Discard, fakeNix)
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Errorf("node = %v", err)
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		err := run(t.Context(), []string{"status", "--config", path}, io.Discard, io.Discard, fakeNix)
 		if err == nil {
-			break
+			return path
 		}
 		if time.Now().After(deadline) {
 			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !strings.HasPrefix(stdout.String(), "ada (") {
-		t.Errorf("status printed %q", stdout.String())
-	}
-	cancel()
-	if err := <-stopped; err != nil {
-		t.Errorf("node = %v", err)
 	}
 }
 
-func TestStatusWithoutAConfiguration(t *testing.T) {
-	if err := run(t.Context(), []string{"status", "--config", filepath.Join(t.TempDir(), "missing")}, io.Discard, io.Discard, fakeNix); err == nil {
-		t.Error("status gave no error")
+func TestStatusWithoutANode(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	for _, config := range []string{writeConfig(t, key, keygen(t, key), "127.0.0.1:0"), filepath.Join(t.TempDir(), "missing")} {
+		if err := run(t.Context(), []string{"status", "--config", config}, io.Discard, io.Discard, fakeNix); err == nil {
+			t.Errorf("status with %s gave no error", config)
+		}
 	}
 }
 
-func TestPrintStatus(t *testing.T) {
+func plain(t *testing.T, styled string) string {
+	t.Helper()
+	var out strings.Builder
+	if _, err := lipgloss.Fprint(&out, styled); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestRenderStatus(t *testing.T) {
 	now := time.Now()
-	ada := fleet.Node{Name: "ada", Address: "ada:7265", Roles: []fleet.Role{fleet.Builder}}
-	machado := fleet.Node{Name: "machado", Address: "machado:7265"}
-	grace := fleet.Node{Name: "grace", Address: "grace:7265"}
-	tests := []struct {
-		name   string
-		status fleet.Status
-		want   string
-	}{
-		{
-			name: "some connected",
-			status: fleet.Status{Self: machado, Connections: []fleet.Connection{
-				{Node: ada, Connected: true, Since: now.Add(-2 * time.Hour)},
-				{Node: grace, Since: now.Add(-5 * time.Second)},
-			}},
-			want: `machado (peasant) is connected to 1 of the 2 other nodes
+	status := fleet.Status{
+		{Node: fleet.Node{Name: "machado", Address: "machado:7265"}, Connected: true, Since: now.Add(-76 * time.Hour), Update: fleet.Updated},
+		{Node: fleet.Node{Name: "ada", Address: "ada:7265", Roles: []fleet.Role{fleet.Builder}}, Connected: true, Since: now.Add(-2 * time.Hour), Update: fleet.Outdated, Activity: fleet.Switching},
+		{Node: fleet.Node{Name: "grace", Address: "grace:7265"}, Since: now.Add(-5 * time.Second), Update: fleet.Outdated},
+		{Node: fleet.Node{Name: "capitu", Address: "capitu:7265"}, Since: now, Update: fleet.Unknown},
+	}
+	want := []string{
+		"",
+		"  Connected to 1 other node, 2 disconnected",
+		"  Updating now",
+		"  ╭────────────────────────────────────────────────────────────────────╮",
+		"  │ NODE     ROLE     ADDRESS       STATE           FOR    SYSTEM      │",
+		"  ├────────────────────────────────────────────────────────────────────┤",
+		"  │ machado  peasant  machado:7265  ● this node     3d 4h  ✓ updated   │",
+		"  │ ada      builder  ada:7265      ● connected     2h 0m  ↻ switching │",
+		"  │ grace    peasant  grace:7265    ○ disconnected  5s     ✗ outdated  │",
+		"  │ capitu   peasant  capitu:7265   ○ disconnected  0s     ? unknown   │",
+		"  ╰────────────────────────────────────────────────────────────────────╯",
+	}
+	var got []string
+	for line := range strings.Lines(plain(t, renderStatus(status, now))) {
+		got = append(got, strings.TrimRight(line, " \n"))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("rendered:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
 
-NODE   ROLE     ADDRESS     STATE         FOR
-ada    builder  ada:7265    connected     2h0m0s
-grace  peasant  grace:7265  disconnected  5s
-`,
-		},
-		{
-			name:   "alone",
-			status: fleet.Status{Self: ada},
-			want:   "ada (builder) is connected to 0 of the 0 other nodes\n",
-		},
+func TestSummaries(t *testing.T) {
+	up := fleet.NodeStatus{Connected: true, Update: fleet.Updated}
+	off := fleet.NodeStatus{Update: fleet.Updated}
+	old := fleet.NodeStatus{Connected: true, Update: fleet.Outdated}
+	unknown := fleet.NodeStatus{Connected: true, Update: fleet.Unknown}
+	busy := fleet.NodeStatus{Connected: true, Update: fleet.Outdated, Activity: fleet.Receiving}
+	tests := []struct {
+		status      fleet.Status
+		connections string
+		systems     string
+	}{
+		{fleet.Status{up}, "There are no other nodes in the fleet", "All nodes are updated"},
+		{fleet.Status{up, up}, "Connected to all nodes", "All nodes are updated"},
+		{fleet.Status{up, off}, "Not connected to any other node", "All nodes are updated"},
+		{fleet.Status{up, old, off, off}, "Connected to 1 other node, 2 disconnected", "1 node is outdated"},
+		{fleet.Status{old, old, unknown, off}, "Connected to 2 other nodes, 1 disconnected", "2 nodes are outdated"},
+		{fleet.Status{old, busy}, "Connected to all nodes", "Updating now"},
+		{fleet.Status{unknown, unknown}, "Connected to all nodes", "Nobody knows which nodes are updated until the next update"},
+		{fleet.Status{up, unknown}, "Connected to all nodes", "Some nodes have not told which system they run"},
 	}
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var out strings.Builder
-			if err := printStatus(&out, test.status, now); err != nil {
-				t.Fatal(err)
-			}
-			if out.String() != test.want {
-				t.Errorf("printed:\n%s\nwant:\n%s", out.String(), test.want)
-			}
-		})
+		if got := plain(t, summarizeConnections(test.status)); got != test.connections {
+			t.Errorf("the connections of %v are %q, want %q", test.status, got, test.connections)
+		}
+		if got := plain(t, summarizeSystems(test.status)); got != test.systems {
+			t.Errorf("the systems of %v are %q, want %q", test.status, got, test.systems)
+		}
+	}
+}
+
+func TestFormatDuration(t *testing.T) {
+	tests := map[time.Duration]string{
+		-time.Second:                  "0s",
+		59 * time.Second:              "59s",
+		61 * time.Second:              "1m 1s",
+		2*time.Hour + 5*time.Minute:   "2h 5m",
+		76*time.Hour + 30*time.Minute: "3d 4h",
+	}
+	for duration, want := range tests {
+		if got := formatDuration(duration); got != want {
+			t.Errorf("formatDuration(%v) = %q, want %q", duration, got, want)
+		}
 	}
 }

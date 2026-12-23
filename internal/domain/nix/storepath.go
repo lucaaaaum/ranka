@@ -38,4 +38,6 @@ type StoreService interface {
 type SystemService interface {
 	// Activate also makes the system the one the machine boots into.
 	Activate(ctx context.Context, system StorePath) error
+	// Current gives the system the machine runs, whoever switched to it.
+	Current() (StorePath, error)
 }

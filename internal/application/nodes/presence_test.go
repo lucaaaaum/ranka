@@ -3,69 +3,272 @@ package nodes
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"charm.land/log/v2"
 
 	"ranka/internal/domain/fleet"
+	"ranka/internal/domain/nix"
 )
 
-type fakeNetwork struct {
+const (
+	oldSystem = nix.StorePath("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system")
+	newSystem = nix.StorePath("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system")
+)
+
+var (
+	ada     = fleet.Node{Name: "ada", PublicKey: ed25519.PublicKey("a"), Roles: []fleet.Role{fleet.Builder}}
+	machado = fleet.Node{Name: "machado", PublicKey: ed25519.PublicKey("m")}
+	grace   = fleet.Node{Name: "grace", PublicKey: ed25519.PublicKey("g")}
+	members = fleet.Fleet{ada, machado, grace}
+)
+
+// machine stands for the network, Nix and the disk of a node.
+type machine struct {
 	fleet.Network
-	run func(ctx context.Context, listener fleet.Listener)
+	nix.SystemService
+	run    func(ctx context.Context, listener fleet.Listener)
+	saved  fleet.Systems
+	broken bool
+
+	mutex  sync.Mutex
+	system nix.StorePath
+	sent   []string
 }
 
-func (n fakeNetwork) Run(ctx context.Context, listener fleet.Listener) error {
-	n.run(ctx, listener)
+func (m *machine) Run(ctx context.Context, listener fleet.Listener) error {
+	m.run(ctx, listener)
 	return nil
 }
 
-func TestPresence(t *testing.T) {
+func (m *machine) Send(to fleet.NodeId, message []byte) error {
+	if to == grace.Id() {
+		return fleet.ErrUnreachable
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.sent = append(m.sent, string(message))
+	return nil
+}
+
+func (m *machine) Current() (nix.StorePath, error) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.system == "" {
+		return "", errors.New("not NixOS")
+	}
+	return m.system, nil
+}
+
+func (m *machine) switchTo(system nix.StorePath) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.system = system
+}
+
+func (m *machine) takeSent() []string {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	sent := m.sent
+	m.sent = nil
+	return sent
+}
+
+func (m *machine) Load() (fleet.Systems, error) { return m.saved, m.failure() }
+
+func (m *machine) failure() error {
+	if m.broken {
+		return errors.New("broken disk")
+	}
+	return nil
+}
+
+func (m *machine) Save(systems fleet.Systems) error {
+	m.saved = systems
+	return m.failure()
+}
+
+func run(t *testing.T, presence *Presence, m *machine, during func(ctx context.Context, listener fleet.Listener)) {
+	t.Helper()
+	m.run = during
+	unexpected := func(from fleet.Node, message []byte) { t.Errorf("%s sent %q", from.Name, message) }
+	if err := presence.Run(t.Context(), m, unexpected, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func expect(t *testing.T, presence *Presence, moment string, want ...fleet.NodeStatus) {
+	t.Helper()
+	got := presence.Status()
+	for i := range got {
+		got[i].Since = time.Time{}
+	}
+	same := func(a, b fleet.NodeStatus) bool {
+		return a.Node.Name == b.Node.Name && a.Connected == b.Connected && a.Update == b.Update && a.Activity == b.Activity && (a.Peers == nil) == (b.Peers == nil) && slices.Equal(a.Peers, b.Peers)
+	}
+	if !slices.EqualFunc(got, want, same) {
+		t.Errorf("%s, Status = %+v, want %+v", moment, got, want)
+	}
+}
+
+func TestPresenceHandsOnWhatIsNotAReport(t *testing.T) {
 	var logs strings.Builder
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	ada := fleet.Node{Name: "ada", PublicKey: ed25519.PublicKey("a")}
-	machado := fleet.Node{Name: "machado", PublicKey: ed25519.PublicKey("m")}
-	grace := fleet.Node{Name: "grace", PublicKey: ed25519.PublicKey("g")}
-	presence := NewPresence(machado, fleet.Fleet{ada, machado, grace})
-	expect := func(moment string, adaConnected bool) fleet.Connection {
-		t.Helper()
-		status := presence.Status()
-		if status.Self.Name != "machado" || len(status.Connections) != 2 || status.Connections[0].Node.Name != "ada" || status.Connections[1].Node.Name != "grace" {
-			t.Fatalf("%s, Status = %+v", moment, status)
-		}
-		if status.Connections[0].Connected != adaConnected || status.Connections[1].Connected {
-			t.Errorf("%s, Status = %+v, want ada connected: %v, and grace not", moment, status, adaConnected)
-		}
-		return status.Connections[0]
-	}
-	var received, opened string
-	network := fakeNetwork{run: func(ctx context.Context, listener fleet.Listener) {
-		started := expect("at the start", false)
+	var received []string
+	opened := ""
+	m := &machine{run: func(ctx context.Context, listener fleet.Listener) {
 		listener.Joined(ada.Id())
-		joined := expect("once ada joined", true)
-		listener.Received(ada.Id(), []byte("hello"))
+		for _, message := range []string{"hello", `{"kind":"update"}`, `{"kind":"report","activity":"conquering"}`, `{"kind":"report","system":"/tmp"}`, `{"kind":"report","system":1}`} {
+			listener.Received(ada.Id(), []byte(message))
+		}
 		listener.Opened(ctx, ada.Id(), nil)
 		listener.Left(ada.Id())
-		left := expect("once ada left", false)
-		if !joined.Since.After(started.Since) || !left.Since.After(joined.Since) {
-			t.Errorf("ada changed at %v, %v and %v", started.Since, joined.Since, left.Since)
-		}
 	}}
 
-	receive := func(from fleet.Node, message []byte) { received = string(from.Name) + ": " + string(message) }
+	receive := func(from fleet.Node, message []byte) {
+		received = append(received, string(from.Name)+": "+string(message))
+	}
 	serve := func(_ context.Context, from fleet.Node, _ io.ReadWriteCloser) { opened = string(from.Name) }
-	if err := presence.Run(t.Context(), network, receive, serve); err != nil {
+	if err := NewPresence(machado, members, m, m).Run(t.Context(), m, receive, serve); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := strings.Count(logs.String(), "node=ada"); got != 2 {
-		t.Errorf("logged ada %d times, want 2:\n%s", got, logs.String())
+	if want := []string{"ada: hello", `ada: {"kind":"update"}`}; !slices.Equal(received, want) || opened != "ada" {
+		t.Errorf("received %q, want %q, and a stream from %q", received, want, opened)
 	}
-	if received != "ada: hello" || opened != "ada" {
-		t.Errorf("received %q and a stream from %q", received, opened)
+	if got := strings.Count(logs.String(), "node=ada"); got != 5 {
+		t.Errorf("logged ada %d times, want it joining, leaving and sending three bad reports:\n%s", got, logs.String())
 	}
+}
+
+func TestStatusFollowsTheOtherNodes(t *testing.T) {
+	m := &machine{system: oldSystem}
+	presence := NewPresence(machado, members, m, m)
+	run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
+		self := fleet.NodeStatus{Node: machado, Connected: true, Update: fleet.Unknown, Peers: []nix.Host{}}
+		away := fleet.NodeStatus{Node: grace, Update: fleet.Unknown}
+		expect(t, presence, "at the start", self, fleet.NodeStatus{Node: ada, Update: fleet.Unknown}, away)
+
+		listener.Joined(ada.Id())
+		listener.Received(ada.Id(), report{System: oldSystem, Activity: fleet.Sending, Connected: []fleet.NodeId{machado.Id(), grace.Id(), "stranger"}, Latest: fleet.Systems{"ada": newSystem, "machado": oldSystem, "grace": newSystem}}.encode())
+		self.Update, self.Peers = fleet.Updated, []nix.Host{"ada"}
+		builder := fleet.NodeStatus{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Sending, Peers: []nix.Host{"machado", "grace"}}
+		expect(t, presence, "while the builder sends", self, builder, away)
+
+		listener.Joined(grace.Id())
+		listener.Received(grace.Id(), report{System: oldSystem, Latest: fleet.Systems{"machado": newSystem}}.encode())
+		self.Peers = []nix.Host{"ada", "grace"}
+		away = fleet.NodeStatus{Node: grace, Connected: true, Update: fleet.Outdated}
+		expect(t, presence, "with the report of a node that is not the builder", self, builder, away)
+
+		listener.Left(ada.Id())
+		listener.Left(grace.Id())
+		away.Connected, self.Peers = false, []nix.Host{}
+		expect(t, presence, "once both left", self, fleet.NodeStatus{Node: ada, Update: fleet.Unknown}, away)
+	})
+}
+
+func TestWatchersLearnOfEveryChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &machine{system: oldSystem}
+		presence := NewPresence(machado, members, m, m)
+		run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
+			var end func()
+			for _, step := range []struct {
+				name string
+				do   func()
+			}{
+				{"a node joined", func() { listener.Joined(ada.Id()) }},
+				{"a node reported", func() { listener.Received(ada.Id(), report{System: oldSystem}.encode()) }},
+				{"a switch began", func() { end = presence.Begin(fleet.Switching) }},
+				{"the switch ended", func() { end() }},
+				{"someone switched without ranka", func() { m.switchTo(newSystem); time.Sleep(checkInterval) }},
+				{"a node left", func() { listener.Left(ada.Id()) }},
+			} {
+				_, changed := presence.Watch()
+				step.do()
+				synctest.Wait()
+				select {
+				case <-changed:
+				default:
+					t.Errorf("the watchers did not learn that %s", step.name)
+				}
+			}
+			_, changed := presence.Watch()
+			time.Sleep(2 * checkInterval)
+			select {
+			case <-changed:
+				t.Error("the watchers were told of a change that did not happen")
+			default:
+			}
+		})
+	})
+}
+
+func TestBuilderRemembersTheLastUpdate(t *testing.T) {
+	m := &machine{system: oldSystem}
+	others := []fleet.NodeStatus{{Node: machado, Update: fleet.Unknown}, {Node: grace, Update: fleet.Unknown}}
+	presence := NewPresence(ada, members, m, m)
+	endBuilding := presence.Begin(fleet.Building)
+	endSwitching := presence.Begin(fleet.Switching)
+	presence.Built(fleet.Systems{"ada": newSystem})
+	endBuilding()
+	expect(t, presence, "while it switches", append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Outdated, Activity: fleet.Switching, Peers: []nix.Host{}}}, others...)...)
+	m.switchTo(newSystem)
+	endSwitching()
+	updated := append([]fleet.NodeStatus{{Node: ada, Connected: true, Update: fleet.Updated, Peers: []nix.Host{}}}, others...)
+	expect(t, presence, "once it switched", updated...)
+	expect(t, NewPresence(ada, members, m, m), "after a restart", updated...)
+
+	m.saved, m.broken = nil, true
+	presence = NewPresence(ada, members, m, m)
+	presence.Built(fleet.Systems{"ada": newSystem})
+	expect(t, presence, "with a broken disk", updated...)
+}
+
+func TestNodeReportsItsChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &machine{system: oldSystem}
+		presence := NewPresence(machado, members, m, m)
+		expectSent := func(moment string, want ...report) {
+			t.Helper()
+			synctest.Wait()
+			var messages []string
+			for _, report := range want {
+				messages = append(messages, string(report.encode()))
+			}
+			if sent := m.takeSent(); !slices.Equal(sent, messages) {
+				t.Errorf("%s, sent %q, want %q", moment, sent, messages)
+			}
+		}
+		peers := []fleet.NodeId{ada.Id()}
+		run(t, presence, m, func(_ context.Context, listener fleet.Listener) {
+			listener.Joined(ada.Id())
+			expectSent("when a node joins", report{System: oldSystem, Connected: peers})
+			end := presence.Begin(fleet.Switching)
+			expectSent("when a switch begins", report{System: oldSystem, Connected: peers, Activity: fleet.Switching})
+			m.switchTo(newSystem)
+			end()
+			expectSent("when the switch ends", report{System: newSystem, Connected: peers})
+			time.Sleep(2 * checkInterval)
+			expectSent("with nothing new")
+			m.switchTo(oldSystem)
+			time.Sleep(checkInterval)
+			expectSent("after a switch without ranka", report{System: oldSystem, Connected: peers})
+			listener.Joined(grace.Id())
+			peers = append(peers, grace.Id())
+			expectSent("when another node joins", report{System: oldSystem, Connected: peers})
+			listener.Left(grace.Id())
+			expectSent("when it leaves", report{System: oldSystem, Connected: peers[:1]})
+		})
+	})
 }

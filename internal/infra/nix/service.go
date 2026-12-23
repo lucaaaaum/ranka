@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"ranka/internal/domain/nix"
 )
 
-const systemProfile = "/nix/var/nix/profiles/system"
+const (
+	systemProfile = "/nix/var/nix/profiles/system"
+	// runningSystem changes when a switch succeeds, while the profile already
+	// changes before it.
+	runningSystem = "/run/current-system"
+)
 
 var (
 	_ nix.FlakeService  = (*Service)(nil)
@@ -20,12 +26,13 @@ var (
 // Service fulfills the domain's Nix contracts through the Nix CLI, the only
 // interface to Nix that is there on every NixOS host.
 type Service struct {
-	command      Command
-	daemonSocket string
+	command       Command
+	daemonSocket  string
+	runningSystem string
 }
 
 func NewService(command Command) *Service {
-	return &Service{command: command, daemonSocket: daemonSocket}
+	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem}
 }
 
 func (s *Service) UpdateLock(ctx context.Context, flake nix.Flake, lockFile string) error {
@@ -88,4 +95,12 @@ func (s *Service) Activate(ctx context.Context, system nix.StorePath) error {
 	_, err := s.command(ctx, "systemd-run", "--unit", "ranka-switch", "--collect", "--quiet", "--wait", "--service-type", "exec",
 		string(system)+"/bin/switch-to-configuration", "switch")
 	return err
+}
+
+func (s *Service) Current() (nix.StorePath, error) {
+	path, err := os.Readlink(s.runningSystem)
+	if err != nil {
+		return "", err
+	}
+	return nix.ParseStorePath(path)
 }

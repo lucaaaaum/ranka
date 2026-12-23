@@ -3,6 +3,8 @@ package nix
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +59,21 @@ func TestActions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCurrent(t *testing.T) {
+	service := NewService(nil)
+	link := filepath.Join(t.TempDir(), "current-system")
+	service.runningSystem = link
+	if got, err := service.Current(); err == nil {
+		t.Errorf("Current without a system = %q", got)
+	}
+	if err := os.Symlink(string(system), link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.Current(); err != nil || got != system {
+		t.Errorf("Current = %q, %v, want %q", got, err, system)
 	}
 }
 

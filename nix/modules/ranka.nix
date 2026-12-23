@@ -26,6 +26,7 @@ let
     {
       inherit (cfg) node listen socket;
       state_dir = cfg.stateDir;
+      status_socket = cfg.statusSocket;
       push_lock = cfg.pushLock;
       key_file = if cfg.systemd.enable then "/run/credentials/ranka.service/key" else cfg.keyFile;
       heartbeat_interval = cfg.heartbeatInterval;
@@ -36,6 +37,7 @@ let
       }) cfg.nodes;
     }
     // lib.optionalAttrs (cfg.flake != null) { inherit (cfg) flake; }
+    // lib.optionalAttrs (cfg.statusGroup != null) { status_group = cfg.statusGroup; }
     // lib.optionalAttrs (cfg.repository != null) { inherit (cfg) repository; }
   );
 in
@@ -195,6 +197,23 @@ in
       description = "Socket through which `ranka update` reaches this machine's node.";
     };
 
+    statusSocket = mkOption {
+      type = types.str;
+      default = "/run/ranka-status.sock";
+      description = ''
+        Socket that gives the state of the fleet to any program of this machine
+        that connects, as a line of JSON, at once and at every change. It takes
+        no orders.
+      '';
+    };
+
+    statusGroup = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "wheel";
+      description = "Group whose users may read {option}`services.ranka.statusSocket`, or `null` for root alone.";
+    };
+
     heartbeatInterval = mkOption {
       type = types.str;
       default = "15s";
@@ -218,6 +237,10 @@ in
       {
         assertion = lib.elem cfg.node builders -> cfg.flake != null;
         message = "services.ranka.flake is missing, and this machine is the builder.";
+      }
+      {
+        assertion = cfg.statusGroup == null || config.users.groups ? ${cfg.statusGroup};
+        message = "services.ranka.statusGroup is not a group of this machine: ${toString cfg.statusGroup}.";
       }
     ];
 

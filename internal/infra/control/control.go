@@ -30,7 +30,13 @@ const (
 // Listen opens the socket through which this machine's administrator gives
 // orders to its node. Only the user that runs the node can write to it.
 func Listen(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	return listen(path, 0o700)
+}
+
+// listen gives a socket only this user can write to, and creates its
+// directory with directoryMode when there is none.
+func listen(path string, directoryMode os.FileMode) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(path), directoryMode); err != nil {
 		return nil, err
 	}
 	if err := removeStale(path); err != nil {
@@ -64,6 +70,15 @@ func removeStale(path string) error {
 
 // Serve answers this machine's orders until ctx ends, and closes server.
 func Serve(ctx context.Context, server net.Listener, update func() error, status func() fleet.Status) {
+	accept(ctx, server, func(conn net.Conn) {
+		if err := answer(conn, update, status); err != nil {
+			log.Warn("Failed to answer an order", "err", err)
+		}
+	})
+}
+
+// accept hands over every connection until ctx ends, and closes server.
+func accept(ctx context.Context, server net.Listener, handle func(net.Conn)) {
 	defer context.AfterFunc(ctx, func() { server.Close() })()
 	defer server.Close()
 	for {
@@ -75,12 +90,10 @@ func Serve(ctx context.Context, server net.Listener, update func() error, status
 			return
 		}
 		if err != nil {
-			log.Error("Stopped taking orders on this machine", "err", err)
+			log.Error("Stopped listening to this machine's programs", "socket", server.Addr(), "err", err)
 			return
 		}
-		if err := answer(conn, update, status); err != nil {
-			log.Warn("Failed to answer an order", "err", err)
-		}
+		handle(conn)
 	}
 }
 

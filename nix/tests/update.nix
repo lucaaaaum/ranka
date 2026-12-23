@@ -58,6 +58,19 @@ pkgs.testers.runNixOSTest {
     machado = {
       imports = [ (machine "MC4CAQAwBQYDK2VwBCIEIGk+yGtFx5Be7ft5Abxe8cS32nGB09e+fXTrt5gVLZ/j") ];
       virtualisation.writableStore = true;
+      # Stands for the password someone would type in polkit's window.
+      security.polkit = {
+        enable = true;
+        enablePkexecWrapper = true;
+        extraConfig = ''
+          polkit.addRule(function(action, subject) {
+            if (action.id == "org.freedesktop.policykit.exec" && subject.user == "capitu") {
+              return polkit.Result.YES;
+            }
+          });
+        '';
+      };
+      users.users.capitu.isNormalUser = true;
     };
   };
 
@@ -76,9 +89,11 @@ pkgs.testers.runNixOSTest {
     for machine in (ada, machado):
         machine.wait_until_succeeds("journalctl --unit ranka | grep 'A node joined'", timeout=60)
 
+    ada.succeed("ranka status | grep 'machado .* unknown'")
     ada.fail("timeout 3 bash -c '< /dev/tcp/machado/7265'")
     machado.fail("runuser --user nobody -- ranka update")
-    machado.succeed("ranka update")
+    machado.fail("runuser --user nobody -- /run/wrappers/bin/pkexec --disable-internal-agent ranka update")
+    machado.succeed("runuser --user capitu -- /run/wrappers/bin/pkexec ranka update")
 
     for name, machine in (("ada", ada), ("machado", machado)):
         machine.wait_until_succeeds("test -e /switched", timeout=120)
@@ -86,6 +101,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("ranka.service")
     ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
     ada.succeed("test $(git -C /root/fleet.git rev-list --count main) = 2")
+    for machine in (ada, machado):
+        machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 2", timeout=60)
 
     ada.succeed("echo '{ outputs = _: { text = \"two\"; }; }' > /root/motto/flake.nix")
     ada.wait_until_succeeds(
@@ -98,5 +115,15 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"grep '^{name} two$' /nix/var/nix/profiles/system/motto", timeout=120)
     ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
     ada.succeed("test \"$(git -C /root/fleet.git log --format=%an main)\" = \"$(printf 'ranka\\nranka\\nMachado')\"")
+
+    machado.systemctl("stop ranka.service")
+    ada.succeed("echo '{ outputs = _: { text = \"three\"; }; }' > /root/motto/flake.nix")
+    ada.wait_until_succeeds("ranka update", timeout=60)
+    ada.wait_until_succeeds("ranka status | grep 'ada .* ✓ updated' && grep three /nix/var/nix/profiles/system/motto", timeout=120)
+    machado.systemctl("start ranka.service")
+    for machine in (ada, machado):
+        machine.wait_until_succeeds("ranka status | grep 'machado .* ✗ outdated'", timeout=60)
+        machine.succeed("ranka status | grep '1 node is outdated'")
+    print(machado.succeed("ranka status"))
   '';
 }

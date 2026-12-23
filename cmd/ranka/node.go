@@ -21,6 +21,7 @@ import (
 	"ranka/internal/infra/keys"
 	"ranka/internal/infra/network"
 	infranix "ranka/internal/infra/nix"
+	"ranka/internal/infra/state"
 )
 
 func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, command infranix.Command) *cobra.Command {
@@ -56,12 +57,16 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if err != nil {
 				return errors.Join(err, server.Close())
 			}
+			readers, err := control.ListenToReaders(cfg.StatusSocket, cfg.StatusGroup)
+			if err != nil {
+				return errors.Join(err, orders.Close(), server.Close())
+			}
 			var locks nix.LockRepository
 			if cfg.LockRepository.URL != "" {
 				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
 			}
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system)
-			presence := nodes.NewPresence(cfg.Self, cfg.Fleet)
+			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
+			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()
@@ -69,6 +74,7 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
 			tasks.Go(func() { control.Serve(ctx, orders, updater.Order, presence.Status) })
+			tasks.Go(func() { control.ServeState(ctx, readers, presence.Watch) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
 			if err := presence.Run(ctx, connections, updater.Receive, updater.Serve); err != nil {
 				return fmt.Errorf("the node stopped: %w", err)
@@ -82,5 +88,5 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 }
 
 func addConfigFlag(command *cobra.Command, configFile *string) {
-	command.Flags().StringVar(configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
+	command.PersistentFlags().StringVar(configFile, "config", "/etc/ranka/ranka.toml", "file that describes the fleet and this node")
 }
