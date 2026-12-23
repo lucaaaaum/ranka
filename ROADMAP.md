@@ -50,7 +50,7 @@
 - [x] Every node keeps in touch with the other nodes, on a connection kept open with heartbeats.
 - [x] Setting: the interval between heartbeats.
 - [ ] Setting: a ping every few seconds instead of a connection kept open, for the whole fleet.
-- [ ] `ranka status`: shows the state of the network and the connections of the node it runs on.
+- [x] `ranka status`: shows the state of the network and the connections of the node it runs on.
 
 ### Node order
 

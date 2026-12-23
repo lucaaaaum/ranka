@@ -37,6 +37,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, command n
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	service := nix.NewService(command)
-	root.AddCommand(updateCommand(), buildCommand(service), nodeCommand(service, service, service, command), keygenCommand(), versionCommand(version))
+	root.AddCommand(updateCommand(), statusCommand(), buildCommand(service), nodeCommand(service, service, service, command), keygenCommand(), versionCommand(version))
 	return fang.Execute(ctx, root, fang.WithVersion(version), fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM))
 }

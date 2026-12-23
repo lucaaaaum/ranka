@@ -3,6 +3,7 @@ package control
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,10 +14,13 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+
+	"ranka/internal/domain/fleet"
 )
 
 const (
 	orderUpdate = "update"
+	orderStatus = "status"
 	accepted    = "accepted"
 	// answerTimeout bounds an exchange, which never waits for the update.
 	answerTimeout = 10 * time.Second
@@ -58,8 +62,8 @@ func removeStale(path string) error {
 	return os.Remove(path)
 }
 
-// Serve calls update for every order until ctx ends, and closes server.
-func Serve(ctx context.Context, server net.Listener, update func() error) {
+// Serve answers this machine's orders until ctx ends, and closes server.
+func Serve(ctx context.Context, server net.Listener, update func() error, status func() fleet.Status) {
 	defer context.AfterFunc(ctx, func() { server.Close() })()
 	defer server.Close()
 	for {
@@ -74,25 +78,30 @@ func Serve(ctx context.Context, server net.Listener, update func() error) {
 			log.Error("Stopped taking orders on this machine", "err", err)
 			return
 		}
-		if err := answer(conn, update); err != nil {
+		if err := answer(conn, update, status); err != nil {
 			log.Warn("Failed to answer an order", "err", err)
 		}
 	}
 }
 
-func answer(conn net.Conn, update func() error) error {
+func answer(conn net.Conn, update func() error, status func() fleet.Status) error {
 	defer conn.Close()
 	order, err := readLine(conn)
 	if err != nil {
 		return err
 	}
-	reply := accepted
-	if order != orderUpdate {
-		reply = fmt.Sprintf("unknown order %q", order)
-	} else if err := update(); err != nil {
-		reply = err.Error()
+	switch order {
+	case orderUpdate:
+		reply := accepted
+		if err := update(); err != nil {
+			reply = err.Error()
+		}
+		_, err = fmt.Fprintln(conn, reply)
+	case orderStatus:
+		err = json.NewEncoder(conn).Encode(status())
+	default:
+		_, err = fmt.Fprintf(conn, "unknown order %q\n", order)
 	}
-	_, err = fmt.Fprintln(conn, reply)
 	return err
 }
 
@@ -107,17 +116,13 @@ func readLine(conn net.Conn) (string, error) {
 // RequestUpdate orders an update from the node that listens on path, and
 // waits for it to accept the order, not for the update.
 func RequestUpdate(ctx context.Context, path string) error {
-	conn, err := dial(ctx, path)
+	conn, err := dialPatiently(ctx, path)
 	if err != nil {
-		return fmt.Errorf("failed to reach this machine's node, is it running? %w", err)
+		return unreachable(err)
 	}
-	defer conn.Close()
-	if _, err := fmt.Fprintln(conn, orderUpdate); err != nil {
+	reply, err := exchange(conn, orderUpdate)
+	if err != nil {
 		return err
-	}
-	reply, err := readLine(conn)
-	if err != nil {
-		return fmt.Errorf("the node did not answer: %w", err)
 	}
 	if reply != accepted {
 		return errors.New(reply)
@@ -125,12 +130,13 @@ func RequestUpdate(ctx context.Context, path string) error {
 	return nil
 }
 
-// dial gives a node that is still starting a moment to open its socket.
-func dial(ctx context.Context, path string) (net.Conn, error) {
+// dialPatiently gives a node that is still starting a moment to open its
+// socket.
+func dialPatiently(ctx context.Context, path string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 	defer cancel()
 	for {
-		conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
+		conn, err := dial(ctx, path)
 		if err == nil || errors.Is(err, fs.ErrPermission) {
 			return conn, err
 		}
@@ -140,4 +146,42 @@ func dial(ctx context.Context, path string) (net.Conn, error) {
 		case <-time.After(retryDelay):
 		}
 	}
+}
+
+func dial(ctx context.Context, path string) (net.Conn, error) {
+	return new(net.Dialer).DialContext(ctx, "unix", path)
+}
+
+func unreachable(err error) error {
+	return fmt.Errorf("failed to reach this machine's node, is it running? %w", err)
+}
+
+func exchange(conn net.Conn, order string) (string, error) {
+	defer conn.Close()
+	if _, err := fmt.Fprintln(conn, order); err != nil {
+		return "", err
+	}
+	reply, err := readLine(conn)
+	if err != nil {
+		return "", fmt.Errorf("the node did not answer: %w", err)
+	}
+	return reply, nil
+}
+
+// RequestStatus asks the node that listens on path how it sees the fleet. It
+// fails at once when there is none, since that is an answer too.
+func RequestStatus(ctx context.Context, path string) (fleet.Status, error) {
+	conn, err := dial(ctx, path)
+	if err != nil {
+		return fleet.Status{}, unreachable(err)
+	}
+	reply, err := exchange(conn, orderStatus)
+	if err != nil {
+		return fleet.Status{}, err
+	}
+	var status fleet.Status
+	if err := json.Unmarshal([]byte(reply), &status); err != nil {
+		return fleet.Status{}, fmt.Errorf("the node gave a strange answer: %q", reply)
+	}
+	return status, nil
 }

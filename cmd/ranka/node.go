@@ -61,15 +61,16 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
 			}
 			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system)
+			presence := nodes.NewPresence(cfg.Self, cfg.Fleet)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
-			tasks.Go(func() { control.Serve(ctx, orders, updater.Order) })
+			tasks.Go(func() { control.Serve(ctx, orders, updater.Order, presence.Status) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
-			if err := nodes.Run(ctx, connections, cfg.Fleet, updater.Receive, updater.Serve); err != nil {
+			if err := presence.Run(ctx, connections, updater.Receive, updater.Serve); err != nil {
 				return fmt.Errorf("the node stopped: %w", err)
 			}
 			log.Info("Stopped the node")
