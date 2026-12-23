@@ -1,18 +1,53 @@
 package fleet
 
-import "time"
+import (
+	"time"
 
-// Status is the fleet as one of its nodes sees it.
-type Status struct {
-	Self        Node
-	Connections []Connection
-}
+	"ranka/internal/domain/nix"
+)
 
-// Connection is a node's relation with another one, connected or not.
-type Connection struct {
-	Node      Node
+// Status is every node as one of them sees the fleet, itself first.
+type Status []NodeStatus
+
+type NodeStatus struct {
+	Node Node
+	// Connected is always true for the node that tells the status.
 	Connected bool
 	// Since is when Connected last changed, or when the node that tells it
 	// started.
-	Since time.Time
+	Since    time.Time
+	Update   UpdateState
+	Activity Activity
+}
+
+// UpdateState tells whether a node runs what the last update built for it.
+type UpdateState string
+
+const (
+	Updated  UpdateState = "updated"
+	Outdated UpdateState = "outdated"
+	Unknown  UpdateState = "unknown"
+)
+
+// Systems is what an update built for each host.
+type Systems map[nix.Host]nix.StorePath
+
+// StateOf takes the system the host runs, empty when nobody knows it.
+func (s Systems) StateOf(host nix.Host, running nix.StorePath) UpdateState {
+	switch latest := s[host]; {
+	case latest == "" || running == "":
+		return Unknown
+	case latest == running:
+		return Updated
+	default:
+		return Outdated
+	}
+}
+
+// SystemsRepository keeps the systems of the last update, since the builder
+// itself may restart when it switches.
+type SystemsRepository interface {
+	// Load gives none before the first Save, which is not an error.
+	Load() (Systems, error)
+	Save(systems Systems) error
 }

@@ -59,6 +59,7 @@ pkgs.testers.runNixOSTest {
         logs(machine, "A node joined")
 
     ada.succeed("ranka status | grep 'machado .* connected'")
+    ada.succeed("ranka status | sed --quiet 7p | tee /dev/stderr | grep 'ada .* this node'")
     ada.fail("su nobody -s /bin/sh -c 'ranka status'")
 
     machado.systemctl("stop ranka.service")

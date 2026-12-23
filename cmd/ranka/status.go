@@ -21,7 +21,7 @@ func statusCommand() *cobra.Command {
 	var configFile string
 	command := &cobra.Command{
 		Use:   "status",
-		Short: "Show the fleet's nodes and which are connected to this machine's node",
+		Short: "Show the fleet's nodes, which are connected to this one and which are updated",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(configFile)
@@ -42,15 +42,8 @@ func statusCommand() *cobra.Command {
 
 func renderStatus(status fleet.Status, now time.Time) string {
 	muted := lipgloss.NewStyle().Foreground(tone.Squid)
-	name := lipgloss.NewStyle().Bold(true).Foreground(tone.Charple)
-	title := name.Render(string(status.Self.Name)) + muted.Render(" · "+rolesOf(status.Self))
-	if len(status.Connections) == 0 {
-		return page(title, muted.Render("There are no other nodes in the fleet"))
-	}
-
-	connected := 0
 	nodes := table.New().
-		Headers("NODE", "ROLE", "ADDRESS", "STATE", "FOR").
+		Headers("NODE", "ROLE", "ADDRESS", "STATE", "FOR", "SYSTEM").
 		Border(lipgloss.RoundedBorder()).
 		BorderStyle(muted).
 		BorderColumn(false).
@@ -59,27 +52,44 @@ func renderStatus(status fleet.Status, now time.Time) string {
 			switch {
 			case row == table.HeaderRow:
 				return cell.Inherit(muted).Bold(true)
+			case column == 0 && row == 0:
+				return cell.Bold(true).Foreground(tone.Charple)
 			case column == 0:
 				return cell.Bold(true)
 			case column == 3:
-				return cell.Foreground(stateColor(status.Connections[row].Connected))
+				return cell.Foreground(connectionColor(status[row].Connected))
+			case column == 5:
+				_, color := describeSystem(status[row])
+				return cell.Foreground(color)
 			default:
 				return cell
 			}
 		})
-	for _, connection := range status.Connections {
-		state := "○ disconnected"
-		if connection.Connected {
-			state = "● connected"
-			connected++
-		}
-		node := connection.Node
-		nodes.Row(string(node.Name), rolesOf(node), node.Address, state, formatDuration(now.Sub(connection.Since)))
+	for i, node := range status {
+		system, _ := describeSystem(node)
+		nodes.Row(string(node.Node.Name), rolesOf(node.Node), node.Node.Address, describeConnection(node, i == 0), formatDuration(now.Sub(node.Since)), system)
 	}
-	summary := lipgloss.NewStyle().
-		Foreground(stateColor(connected == len(status.Connections))).
-		Render(summarize(connected, len(status.Connections)-connected))
-	return page(title, summary, nodes.Render())
+	return page(summarizeConnections(status), summarizeSystems(status), nodes.Render())
+}
+
+func connectionColor(connected bool) color.Color {
+	if connected {
+		return tone.Guac
+	}
+	return tone.Cherry
+}
+
+func describeSystem(node fleet.NodeStatus) (string, color.Color) {
+	switch {
+	case node.Activity != fleet.Idle:
+		return "↻ " + string(node.Activity), tone.Malibu
+	case node.Update == fleet.Updated:
+		return "✓ updated", tone.Guac
+	case node.Update == fleet.Outdated:
+		return "✗ outdated", tone.Tang
+	default:
+		return "? unknown", tone.Squid
+	}
 }
 
 func rolesOf(node fleet.Node) string {
@@ -90,28 +100,15 @@ func rolesOf(node fleet.Node) string {
 	return cmp.Or(strings.Join(names, ", "), "peasant")
 }
 
-func summarize(connected, disconnected int) string {
+func describeConnection(node fleet.NodeStatus, isSelf bool) string {
 	switch {
-	case disconnected == 0:
-		return "Connected to all nodes"
-	case connected == 0:
-		return "Not connected to any other node"
-	case connected == 1:
-		return fmt.Sprintf("Connected to 1 other node, %d disconnected", disconnected)
+	case isSelf:
+		return "● this node"
+	case node.Connected:
+		return "● connected"
 	default:
-		return fmt.Sprintf("Connected to %d other nodes, %d disconnected", connected, disconnected)
+		return "○ disconnected"
 	}
-}
-
-func page(lines ...string) string {
-	return lipgloss.NewStyle().Margin(1, 2, 0).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
-}
-
-func stateColor(healthy bool) color.Color {
-	if healthy {
-		return tone.Guac
-	}
-	return tone.Cherry
 }
 
 // formatDuration keeps the two largest units, since the seconds of a
@@ -129,4 +126,62 @@ func formatDuration(duration time.Duration) string {
 	default:
 		return fmt.Sprintf("%ds", max(seconds, 0))
 	}
+}
+
+func summarizeConnections(status fleet.Status) string {
+	connected, disconnected := 0, 0
+	for _, node := range status[1:] {
+		if node.Connected {
+			connected++
+		} else {
+			disconnected++
+		}
+	}
+	summary := ""
+	switch {
+	case len(status) == 1:
+		summary = "There are no other nodes in the fleet"
+	case disconnected == 0:
+		summary = "Connected to all nodes"
+	case connected == 0:
+		summary = "Not connected to any other node"
+	case connected == 1:
+		summary = fmt.Sprintf("Connected to 1 other node, %d disconnected", disconnected)
+	default:
+		summary = fmt.Sprintf("Connected to %d other nodes, %d disconnected", connected, disconnected)
+	}
+	return lipgloss.NewStyle().Foreground(connectionColor(disconnected == 0)).Render(summary)
+}
+
+// summarizeSystems puts first what asks for the most attention.
+func summarizeSystems(status fleet.Status) string {
+	updating, outdated, unknown := 0, 0, 0
+	for _, node := range status {
+		switch {
+		case node.Activity != fleet.Idle:
+			updating++
+		case node.Update == fleet.Outdated:
+			outdated++
+		case node.Update == fleet.Unknown:
+			unknown++
+		}
+	}
+	summary, color := "All nodes are updated", color.Color(tone.Guac)
+	switch {
+	case updating > 0:
+		summary, color = "Updating now", tone.Malibu
+	case outdated == 1:
+		summary, color = "1 node is outdated", tone.Tang
+	case outdated > 1:
+		summary, color = fmt.Sprintf("%d nodes are outdated", outdated), tone.Tang
+	case unknown == len(status):
+		summary, color = "Nobody knows which nodes are updated until the next update", tone.Squid
+	case unknown > 0:
+		summary, color = "Some nodes have not told which system they run", tone.Squid
+	}
+	return lipgloss.NewStyle().Foreground(color).Render(summary)
+}
+
+func page(lines ...string) string {
+	return lipgloss.NewStyle().Margin(1, 2, 0).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }
