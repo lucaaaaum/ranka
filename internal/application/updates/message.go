@@ -12,6 +12,8 @@ type kind string
 const (
 	// kindUpdate asks the builder to update the fleet.
 	kindUpdate kind = "update"
+	// kindPublish asks the builder to send the fleet what is in the repository.
+	kindPublish kind = "publish"
 	// kindActivate tells a node to switch to a system it already has.
 	kindActivate kind = "activate"
 )
@@ -35,7 +37,7 @@ func parseMessage(content []byte) (message, error) {
 		return message{}, fmt.Errorf("failed to read the message: %w", err)
 	}
 	switch parsed.Kind {
-	case kindUpdate:
+	case kindUpdate, kindPublish:
 		return parsed, nil
 	case kindActivate:
 		_, err := nix.ParseStorePath(string(parsed.System))

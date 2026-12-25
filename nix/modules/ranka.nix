@@ -99,7 +99,9 @@ in
       default = null;
       example = "github:machado/fleet";
       description = ''
-        The fleet's flake, which the builder needs.
+        The fleet's flake, which the builder needs. It must be on a branch of a
+        Git repository, which the builder fetches before every update or
+        publication.
       '';
     };
 
@@ -109,8 +111,7 @@ in
       description = ''
         Whether the builder commits the updated `flake.lock` and pushes it to
         the flake's repository, once every system is built. root on the builder
-        must be able to push to it. A flake that is not in a Git repository
-        keeps its lock, and the updated one stays in
+        must be able to push to it. Without it, the updated lock stays in
         {option}`services.ranka.stateDir`.
       '';
     };
@@ -120,9 +121,9 @@ in
       default = null;
       example = "https://example.org/machado/fleet.git";
       description = ''
-        Git URL the lock is pushed to. By default it comes from
-        {option}`services.ranka.flake`: `github:machado/fleet` is pushed to
-        `git@github.com:machado/fleet.git`.
+        Another Git URL for the repository of {option}`services.ranka.flake`, to
+        fetch it and push its lock. By default it comes from the flake:
+        `github:machado/fleet` gives `git@github.com:machado/fleet.git`.
       '';
     };
 
@@ -194,7 +195,7 @@ in
     socket = mkOption {
       type = types.str;
       default = "/run/ranka/ranka.sock";
-      description = "Socket through which `ranka update` reaches this machine's node.";
+      description = "Socket through which `ranka update` and `ranka publish` reach this machine's node.";
     };
 
     statusSocket = mkOption {

@@ -61,19 +61,16 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if err != nil {
 				return errors.Join(err, orders.Close(), server.Close())
 			}
-			var locks nix.LockRepository
-			if cfg.LockRepository.URL != "" {
-				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
-			}
+			source := git.NewFlakeRepository(command, cfg.Repository, filepath.Join(cfg.StateDir, "repository"))
 			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system, presence)
+			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), source, cfg.PushLock, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
-			tasks.Go(func() { control.Serve(ctx, orders, updater.Order, presence.Status) })
+			tasks.Go(func() { control.Serve(ctx, orders, updater.Update, updater.Publish, presence.Status) })
 			tasks.Go(func() { control.ServeState(ctx, readers, presence.Watch) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
 			if err := presence.Run(ctx, connections, updater.Receive, updater.Serve); err != nil {

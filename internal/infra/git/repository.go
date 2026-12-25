@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"ranka/internal/domain/nix"
 )
@@ -13,36 +14,43 @@ const (
 	message = "Update flake.lock"
 )
 
-var _ nix.LockRepository = (*LockRepository)(nil)
+var _ nix.FlakeRepository = (*FlakeRepository)(nil)
 
-// LockRepository fulfills the domain's contract through the Git CLI, which
+// FlakeRepository fulfills the domain's contract through the Git CLI, which
 // already knows how the machine authenticates.
-type LockRepository struct {
+type FlakeRepository struct {
 	command    func(ctx context.Context, name string, args ...string) ([]byte, error)
 	repository nix.Repository
 	clone      string
 }
 
-// NewLockRepository takes over clone, a directory it empties at will.
-func NewLockRepository(command func(ctx context.Context, name string, args ...string) ([]byte, error), repository nix.Repository, clone string) *LockRepository {
-	return &LockRepository{command: command, repository: repository, clone: clone}
+// NewFlakeRepository takes over clone, a directory it empties at will.
+func NewFlakeRepository(command func(ctx context.Context, name string, args ...string) ([]byte, error), repository nix.Repository, clone string) *FlakeRepository {
+	return &FlakeRepository{command: command, repository: repository, clone: clone}
 }
 
-// Prepare clones again every time, so nothing left by an update that was cut
+// Fetch clones again every time, so nothing left by an update that was cut
 // short gets in the way.
-func (r *LockRepository) Prepare(ctx context.Context) error {
+func (r *FlakeRepository) Fetch(ctx context.Context) (string, error) {
 	if err := os.RemoveAll(r.clone); err != nil {
-		return err
+		return "", err
 	}
 	args := []string{"clone", "--quiet", "--depth=1"}
 	if r.repository.Branch != "" {
 		args = append(args, "--branch="+r.repository.Branch)
 	}
-	_, err := r.command(ctx, "git", append(args, "--", r.repository.URL, r.clone)...)
-	return err
+	if _, err := r.command(ctx, "git", append(args, "--", r.repository.URL, r.clone)...); err != nil {
+		return "", err
+	}
+	commit, err := r.git(ctx, "rev-parse", "HEAD")
+	return strings.TrimSpace(string(commit)), err
 }
 
-func (r *LockRepository) Publish(ctx context.Context, lockFile string) error {
+func (r *FlakeRepository) git(ctx context.Context, args ...string) ([]byte, error) {
+	return r.command(ctx, "git", append([]string{"-C", r.clone}, args...)...)
+}
+
+func (r *FlakeRepository) PushLock(ctx context.Context, lockFile string) error {
 	lock, err := os.ReadFile(lockFile)
 	if err != nil {
 		return err
@@ -64,8 +72,4 @@ func (r *LockRepository) Publish(ctx context.Context, lockFile string) error {
 	}
 	_, err = r.git(ctx, "push", "--quiet", "origin", "HEAD")
 	return err
-}
-
-func (r *LockRepository) git(ctx context.Context, args ...string) ([]byte, error) {
-	return r.command(ctx, "git", append([]string{"-C", r.clone}, args...)...)
 }

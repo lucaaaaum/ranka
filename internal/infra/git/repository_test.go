@@ -28,32 +28,41 @@ func (r *recorder) command(_ context.Context, name string, args ...string) ([]by
 	if strings.Contains(line, " status ") {
 		return []byte(r.status), nil
 	}
+	if strings.Contains(line, " rev-parse ") {
+		return []byte("abc\n"), nil
+	}
 	return nil, nil
 }
 
-func TestPrepare(t *testing.T) {
+func TestFetch(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	if err := os.MkdirAll(filepath.Join(clone, "leftover"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for branch, flag := range map[string]string{"": "", "main": " --branch=main"} {
 		git := &recorder{}
-		if err := NewLockRepository(git.command, nix.Repository{URL: "url", Branch: branch}, clone).Prepare(t.Context()); err != nil {
-			t.Fatal(err)
+		commit, err := NewFlakeRepository(git.command, nix.Repository{URL: "url", Branch: branch}, clone).Fetch(t.Context())
+		if err != nil || commit != "abc" {
+			t.Fatalf("Fetch = %q, %v", commit, err)
 		}
-		if want := "git clone --quiet --depth=1" + flag + " -- url " + clone; !slices.Equal(git.lines, []string{want}) {
+		if want := []string{"git clone --quiet --depth=1" + flag + " -- url " + clone, "git -C " + clone + " rev-parse HEAD"}; !slices.Equal(git.lines, want) {
 			t.Errorf("ran %q, want %q", git.lines, want)
 		}
 	}
 	if _, err := os.Stat(clone); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("Prepare kept what was in the clone: %v", err)
+		t.Errorf("Fetch kept what was in the clone: %v", err)
 	}
-	if err := NewLockRepository((&recorder{}).command, nix.Repository{}, "/proc/self").Prepare(t.Context()); err == nil {
-		t.Error("Prepare gave no error with a clone it can't empty")
+	for _, failAt := range []string{" clone ", " rev-parse "} {
+		if _, err := NewFlakeRepository((&recorder{failAt: failAt}).command, nix.Repository{}, clone).Fetch(t.Context()); err == nil {
+			t.Errorf("Fetch gave no error with%sfailing", failAt)
+		}
+	}
+	if _, err := NewFlakeRepository((&recorder{}).command, nix.Repository{}, "/proc/self").Fetch(t.Context()); err == nil {
+		t.Error("Fetch gave no error with a clone it can't empty")
 	}
 }
 
-func TestPublish(t *testing.T) {
+func TestPushLock(t *testing.T) {
 	dir := t.TempDir()
 	lockFile := filepath.Join(dir, "lock")
 	if err := errors.Join(os.WriteFile(lockFile, []byte("new"), 0o600), os.MkdirAll(filepath.Join(dir, "clone", "nixos"), 0o700)); err != nil {
@@ -78,10 +87,10 @@ func TestPublish(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := NewLockRepository(test.git.command, nix.Repository{Dir: test.dir}, filepath.Join(dir, "clone")).Publish(t.Context(), test.lockFile)
+			err := NewFlakeRepository(test.git.command, nix.Repository{Dir: test.dir}, filepath.Join(dir, "clone")).PushLock(t.Context(), test.lockFile)
 
 			if (err != nil) != test.fails {
-				t.Errorf("Publish = %v, want failure %v", err, test.fails)
+				t.Errorf("PushLock = %v, want failure %v", err, test.fails)
 			}
 			if last := strings.Join(test.git.lines[max(0, len(test.git.lines)-1):], ""); !strings.HasSuffix(last, test.last) {
 				t.Errorf("ended with %q, want %q", last, test.last)

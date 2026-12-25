@@ -61,16 +61,23 @@ func (w *world) recorded() []string {
 	return slices.Clone(w.events)
 }
 
-func (w *world) UpdateLock(context.Context, nix.Flake, string) error {
+func (w *world) UpdateLock(_ context.Context, flake nix.Flake, _ string) error {
 	if w.hold != nil {
 		<-w.hold
 	}
-	return w.record("lock")
+	return errors.Join(checkPinned(flake), w.record("lock"))
 }
 
-func (w *world) Prepare(context.Context) error { return w.record("clone") }
+func checkPinned(flake nix.Flake) error {
+	if flake != "git+file:///fleet?rev=abc" {
+		return errors.New("not the commit that was fetched")
+	}
+	return nil
+}
 
-func (w *world) Publish(_ context.Context, lockFile string) error {
+func (w *world) Fetch(context.Context) (string, error) { return "abc", w.record("fetch") }
+
+func (w *world) PushLock(_ context.Context, lockFile string) error {
 	return w.record("push " + lockFile)
 }
 
@@ -78,8 +85,8 @@ func (w *world) Hosts(context.Context, nix.Flake, string) ([]nix.Host, error) {
 	return w.hosts, nil
 }
 
-func (w *world) BuildSystem(_ context.Context, _ nix.Flake, lockFile string, host nix.Host) (nix.StorePath, error) {
-	return systemOf(host), w.record("build " + string(host) + " " + lockFile)
+func (w *world) BuildSystem(_ context.Context, flake nix.Flake, lockFile string, host nix.Host) (nix.StorePath, error) {
+	return systemOf(host), errors.Join(checkPinned(flake), w.record("build "+string(host)+" "+lockFile))
 }
 
 func (w *world) Sign(context.Context, nix.StorePath, string) error { return nil }
@@ -150,7 +157,7 @@ func (w *world) Built(systems fleet.Systems) { w.built = systems }
 
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
-	updater := New(self, members, "/fleet", "/lock", w, wire{world: w}, w, w, w, w)
+	updater := New(self, members, "git+file:///fleet", "/lock", w, true, wire{world: w}, w, w, w, w)
 	var running sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	running.Go(func() { updater.Run(ctx) })
@@ -173,7 +180,7 @@ func activateMessage(host nix.Host) string {
 
 func TestBuilderUpdatesTheFleet(t *testing.T) {
 	hosts := []nix.Host{"ada", "machado", "grace", "capitu"}
-	lockAndBuilds := []string{"clone", "lock", "build ada /lock", "build machado /lock", "build grace /lock", "build capitu /lock"}
+	lockAndBuilds := []string{"fetch", "lock", "build ada /lock", "build machado /lock", "build grace /lock", "build capitu /lock"}
 	sent := func(host nix.Host) []string {
 		return []string{"copy " + string(host), "send " + string(host) + " " + activateMessage(host)}
 	}
@@ -186,21 +193,21 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 		want   []string
 	}{
 		{name: "every node", hosts: hosts, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
-		{name: "a repository out of reach", hosts: hosts, broken: []string{"clone"}, want: slices.Concat(lockAndBuilds, sent("machado"), sent("grace"), []string{own})},
+		{name: "a repository out of reach", hosts: hosts, broken: []string{"fetch"}, want: []string{"fetch"}},
 		{name: "a refused push", hosts: hosts, broken: []string{push}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
 		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado")[:1], sent("grace"), []string{own})},
 		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace")[:1], []string{own})},
 		{name: "a node without a system", hosts: hosts[:2], want: slices.Concat(lockAndBuilds[:4], []string{push}, sent("machado"), []string{own})},
 		{name: "a broken build", hosts: hosts, broken: []string{"build machado /lock"}, want: lockAndBuilds[:4]},
-		{name: "a broken lock", hosts: hosts, broken: []string{"lock"}, want: []string{"clone", "lock"}},
-		{name: "a broken switch", hosts: hosts[:1], broken: []string{own}, want: []string{"clone", "lock", "build ada /lock", push, own}},
+		{name: "a broken lock", hosts: hosts, broken: []string{"lock"}, want: []string{"fetch", "lock"}},
+		{name: "a broken switch", hosts: hosts[:1], broken: []string{own}, want: []string{"fetch", "lock", "build ada /lock", push, own}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			w := &world{hosts: test.hosts, broken: test.broken}
 			updater := start(t, ada, members, w)
 
-			if err := updater.Order(); err != nil {
+			if err := updater.Update(); err != nil {
 				t.Fatal(err)
 			}
 			eventually(t, "the end of the update", func() bool { return !updater.updating.Load() })
@@ -218,10 +225,49 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 	}
 }
 
+func TestBuilderPublishesTheRepositoryAsItIs(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		w := &world{hosts: []nix.Host{"ada", "machado"}}
+		want := []string{"fetch", "build ada ", "build machado "}
+		if broken {
+			w.broken = want[2:]
+		} else {
+			want = append(want, "copy machado", "send machado "+activateMessage("machado"), "activate "+string(systemOf("ada")))
+		}
+		updater := start(t, ada, members, w)
+		if err := updater.Publish(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the end of the publication", func() bool { return !updater.updating.Load() })
+		if got := w.recorded(); !slices.Equal(got, want) {
+			t.Errorf("did %q, want %q", got, want)
+		}
+	}
+}
+
+func TestBuilderKeepsTheLockToItself(t *testing.T) {
+	w := &world{hosts: []nix.Host{"ada"}}
+	updater := New(ada, members, "git+file:///fleet", "/lock", w, false, wire{world: w}, w, w, w, w)
+	if err := updater.carryOut(t.Context(), kindUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"fetch", "lock", "build ada /lock", "activate " + string(systemOf("ada"))}; !slices.Equal(w.recorded(), want) {
+		t.Errorf("did %q, want %q", w.recorded(), want)
+	}
+}
+
+func TestBuilderRefusesAFlakeWithoutARepository(t *testing.T) {
+	w := &world{}
+	updater := New(ada, members, "/fleet", "/lock", w, true, wire{world: w}, w, w, w, w)
+	if err := updater.carryOut(t.Context(), kindPublish); err == nil {
+		t.Error("published a flake that is in no repository")
+	}
+}
+
 func TestUpdaterTellsItsProgress(t *testing.T) {
 	builder := &world{hosts: []nix.Host{"ada", "machado"}}
 	updater := start(t, ada, members, builder)
-	if err := updater.Order(); err != nil {
+	if err := updater.Update(); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the end of the update", func() bool { return !updater.updating.Load() })
@@ -233,7 +279,7 @@ func TestUpdaterTellsItsProgress(t *testing.T) {
 	}
 
 	peasant := &world{}
-	New(machado, members, "", "", nil, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
+	New(machado, members, "", "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
 	if want := []string{"begin receiving", "end receiving"}; !slices.Equal(peasant.activities, want) {
 		t.Errorf("the other node told %q, want %q", peasant.activities, want)
 	}
@@ -243,11 +289,11 @@ func TestBuilderDropsOrdersWhileUpdating(t *testing.T) {
 	w := &world{hosts: []nix.Host{"ada"}, hold: make(chan struct{})}
 	updater := start(t, ada, members, w)
 
-	if err := updater.Order(); err != nil {
+	if err := updater.Update(); err != nil {
 		t.Fatal(err)
 	}
-	if err := updater.Order(); !errors.Is(err, ErrBusy) {
-		t.Errorf("a second Order = %v, want ErrBusy", err)
+	if err := updater.Update(); !errors.Is(err, ErrBusy) {
+		t.Errorf("a second Update = %v, want ErrBusy", err)
 	}
 	updater.Receive(machado, message{Kind: kindUpdate}.encode())
 	close(w.hold)
@@ -262,26 +308,31 @@ func TestBuilderDropsOrdersWhileUpdating(t *testing.T) {
 func TestOtherNodesAskTheBuilder(t *testing.T) {
 	order := `send ada {"kind":"update"}`
 	w := &world{}
-	if err := start(t, machado, members, w).Order(); err != nil || !slices.Equal(w.recorded(), []string{order}) {
-		t.Errorf("Order = %v, did %q", err, w.recorded())
+	if err := start(t, machado, members, w).Update(); err != nil || !slices.Equal(w.recorded(), []string{order}) {
+		t.Errorf("Update = %v, did %q", err, w.recorded())
 	}
-	if err := start(t, machado, members, &world{broken: []string{order}}).Order(); err == nil {
-		t.Error("Order gave no error with the builder unreachable")
+	w = &world{}
+	if err := start(t, machado, members, w).Publish(); err != nil || !slices.Equal(w.recorded(), []string{`send ada {"kind":"publish"}`}) {
+		t.Errorf("Publish = %v, did %q", err, w.recorded())
 	}
-	if err := start(t, machado, fleet.Fleet{machado}, &world{}).Order(); err == nil {
-		t.Error("Order gave no error without a builder")
+	if err := start(t, machado, members, &world{broken: []string{order}}).Update(); err == nil {
+		t.Error("Update gave no error with the builder unreachable")
+	}
+	if err := start(t, machado, fleet.Fleet{machado}, &world{}).Update(); err == nil {
+		t.Error("Update gave no error without a builder")
 	}
 }
 
 func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 	w := &world{}
-	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 	for _, ignored := range []struct {
 		from    fleet.Node
 		content string
 	}{
 		{grace, activateMessage("grace")},
 		{ada, `{"kind":"update"}`},
+		{ada, `{"kind":"publish"}`},
 		{ada, `{"kind":"activate","system":"/tmp/system"}`},
 		{ada, `{"kind":"conquer"}`},
 		{ada, "hello"},
@@ -308,7 +359,7 @@ func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 
 func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 	w := &world{broken: []string{"receive"}}
-	updater := New(machado, members, "", "", nil, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 
 	updater.Serve(t.Context(), grace, nil)
 	if got := w.recorded(); len(got) != 0 {

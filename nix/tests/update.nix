@@ -116,6 +116,24 @@ pkgs.testers.runNixOSTest {
     ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
     ada.succeed("test \"$(git -C /root/fleet.git log --format=%an main)\" = \"$(printf 'ranka\\nranka\\nMachado')\"")
 
+    for machine in (ada, machado):
+        machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 2", timeout=60)
+        machine.wait_until_fails("systemctl is-active ranka-switch.service", timeout=60)
+    ada.succeed(
+        "echo '{ outputs = _: { text = \"unlocked\"; }; }' > /root/motto/flake.nix",
+        "git -C /root/fleet pull --quiet /root/fleet.git main",
+        "sed --in-place 's/motto.text}/& published/' /root/fleet/flake.nix",
+        "git -C /root/fleet -c user.name=Machado -c user.email=machado@localhost commit --quiet --all --message Publish",
+        "git -C /root/fleet push --quiet /root/fleet.git HEAD:main",
+    )
+    machado.succeed("ranka publish")
+    for name, machine in (("ada", ada), ("machado", machado)):
+        machine.wait_until_succeeds(f"grep '^{name} two published$' /nix/var/nix/profiles/system/motto", timeout=120)
+    ada.succeed("test \"$(git -C /root/fleet.git log -1 --format=%s main)\" = Publish")
+    for machine in (ada, machado):
+        machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 2", timeout=60)
+        machine.wait_until_fails("systemctl is-active ranka-switch.service", timeout=60)
+
     machado.systemctl("stop ranka.service")
     ada.succeed("echo '{ outputs = _: { text = \"three\"; }; }' > /root/motto/flake.nix")
     ada.wait_until_succeeds("ranka update", timeout=60)

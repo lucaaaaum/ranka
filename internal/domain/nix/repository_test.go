@@ -26,3 +26,18 @@ func TestFlakeRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestFlakeAt(t *testing.T) {
+	for flake, want := range map[Flake]Flake{
+		"github:machado/fleet":                         "github:machado/fleet/abc",
+		"github:machado/fleet/feature/casmurro":        "github:machado/fleet/abc",
+		"github:machado/fleet?dir=nixos&ref=stable":    "github:machado/fleet/abc?dir=nixos",
+		"git+ssh://git@example.org/fleet.git?ref=main": "git+ssh://git@example.org/fleet.git?ref=main&rev=abc",
+		"git+file:///srv/fleet.git":                    "git+file:///srv/fleet.git?rev=abc",
+		"/etc/nixos":                                   "",
+	} {
+		if got, err := flake.At("abc"); got != want || (err != nil) != (want == "") {
+			t.Errorf("%s at a commit is %s, %v, want %s", flake, got, err, want)
+		}
+	}
+}

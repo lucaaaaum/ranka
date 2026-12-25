@@ -73,6 +73,7 @@
 ## Update
 
 - [x] `ranka update`: orders an update from the machine's node, which passes it on to the builder.
+- [x] `ranka publish`: sends the fleet the flake as it is in its repository, without updating the lock.
 - [x] Setting: when the module's systemd timer updates the fleet, daily by default.
 
 ### Talking stick
@@ -96,9 +97,11 @@
 
 ### Build
 
+- [x] The builder fetches the flake's repository before every update and publication.
 - [x] The builder updates the lock, one per update.
 - [x] The builder commits and pushes the updated lock to the flake's repository.
-- [x] Setting: not pushing the lock, or pushing it to another URL.
+- [x] Setting: not pushing the lock.
+- [x] Setting: another URL for the flake's repository.
 - [ ] Setting: the author and the message of the lock's commit.
 - [x] The builder builds every `nixosConfigurations.<host>`.
 - [ ] Decide: several builders, one per architecture or in parallel.

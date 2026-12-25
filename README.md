@@ -6,7 +6,7 @@ ranka keeps a fleet of NixOS hosts on the same `flake.lock`. Run `ranka update` 
 
 ## Status
 
-ranka is starting out, but it already updates a fleet. v0.1.0 holds the project's foundations: the flake, CI, the release workflow and a CLI that, besides `ranka version` and `ranka help`, has `ranka update`, which updates the whole fleet, `ranka status`, which shows the nodes connected to this one and which are updated, `ranka nodes`, which shows how the nodes are connected among themselves, `ranka build`, which builds the system of every host of a flake on the local machine, `ranka keygen`, which creates a node's key pair, and `ranka node`, which keeps the nodes in touch with each other. A NixOS module declares the fleet and runs `ranka node` on every host. There are no kings, rounds or signed orders yet: any node of the fleet can start an update. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
+ranka is starting out, but it already updates a fleet. v0.1.0 holds the project's foundations: the flake, CI, the release workflow and a CLI that, besides `ranka version` and `ranka help`, has `ranka update`, which updates the whole fleet, `ranka publish`, which sends the fleet the flake as it is in its repository, without updating the lock, `ranka status`, which shows the nodes connected to this one and which are updated, `ranka nodes`, which shows how the nodes are connected among themselves, `ranka build`, which builds the system of every host of a flake on the local machine, `ranka keygen`, which creates a node's key pair, and `ranka node`, which keeps the nodes in touch with each other. A NixOS module declares the fleet and runs `ranka node` on every host. There are no kings, rounds or signed orders yet: any node of the fleet can start an update. [ROADMAP.md](ROADMAP.md) lists what comes next, open questions included.
 
 ## How it will work
 
@@ -21,7 +21,7 @@ ranka is starting out, but it already updates a fleet. v0.1.0 holds the project'
 ## What ranka is not
 
 - **A binary cache:** the leader builds and sends each system straight to its host.
-- **A CI server, webhook or poller:** an update starts only when someone runs `ranka update`.
+- **A CI server, webhook or poller:** an update starts only when someone runs `ranka update` or `ranka publish`.
 - **A scheduler:** the NixOS module updates the fleet every day through a systemd timer, which `services.ranka.updateSchedule` changes or turns off. Without the module, run `ranka update` from anything else.
 - **A replacement for `nixos-rebuild`:** the hosts stay ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still works by hand.
 
@@ -33,6 +33,7 @@ ranka is starting out, but it already updates a fleet. v0.1.0 holds the project'
 4. Let root on the builder push to the flake's repository, for example with a deploy key that can write, since each update commits its `flake.lock` there. `services.ranka.pushLock = false` turns that off.
 5. Run `sudo ranka status` on any host to see which nodes it is connected to and, from the first update on, which are updated.
 6. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.
+7. After changing the configuration alone, push it to the flake's repository and run `sudo ranka publish` on any host: every host gets it with the lock that is there.
 
 ## Reading the state from other programs
 
