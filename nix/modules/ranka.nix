@@ -262,13 +262,23 @@ in
         config.systemd.package
         pkgs.gitMinimal
       ];
-      environment.HOME = "/root";
+      environment = {
+        HOME = "/root";
+        # Nobody can answer a question from a service, so Git fails at once
+        # instead of waiting for a password or a host key.
+        GIT_TERMINAL_PROMPT = "0";
+        GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+      };
 
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} node";
         LoadCredential = "key:${cfg.keyFile}";
         Restart = "on-failure";
         RestartSec = 5;
+      }
+      // lib.optionalAttrs (cfg.stateDir == "/var/lib/ranka") {
+        StateDirectory = "ranka";
+        StateDirectoryMode = "0700";
       };
     };
 

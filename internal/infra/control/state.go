@@ -71,7 +71,7 @@ func follow(ctx context.Context, conn net.Conn, watch func() (fleet.Status, <-ch
 	defer conn.Close()
 	go func() {
 		defer cancel()
-		io.Copy(io.Discard, conn)
+		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	var last []byte

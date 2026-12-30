@@ -1,0 +1,21 @@
+version: "2"
+
+linters:
+  settings:
+    errcheck:
+      # Closing and cleaning up on the way out has nothing left to do with an
+      # error, which the code before it already reported.
+      exclude-functions:
+        - (io.Closer).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*os.File).Close
+        - (*crypto/tls.Conn).Close
+        - os.Remove
+        - os.RemoveAll
+  exclusions:
+    rules:
+      # Tests fail on what they check, and their fakes ignore the rest.
+      - path: _test\.go
+        linters:
+          - errcheck
