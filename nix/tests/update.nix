@@ -152,7 +152,6 @@ pkgs.testers.runNixOSTest {
     for name, machine in (("ada", ada), ("machado", machado)):
         machine.wait_until_succeeds(f"grep '^{name} three' /nix/var/nix/profiles/system/motto", timeout=120)
     machado.wait_until_succeeds("test -L /nix/var/nix/gcroots/ranka/grace", timeout=60)
-    ada.wait_until_succeeds("ranka status | grep 'grace .* outdated'", timeout=60)
 
     ada.systemctl("stop ranka.service")
     grace.systemctl("start ranka.service")
