@@ -32,6 +32,9 @@ type StoreService interface {
 	// Receive gives whoever is on the other side of the stream full control of
 	// this machine's store, until the stream ends.
 	Receive(ctx context.Context, stream io.ReadWriteCloser) error
+	// Keep holds on to the path as host's system, in place of the one it held
+	// before, so collecting garbage never removes it.
+	Keep(host Host, path StorePath) error
 }
 
 // SystemService changes the system the local machine runs.

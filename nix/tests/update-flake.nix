@@ -28,6 +28,7 @@
       nixosConfigurations = {
         ada.config.system.build.toplevel = system "ada";
         machado.config.system.build.toplevel = system "machado";
+        grace.config.system.build.toplevel = system "grace";
       };
     };
 }

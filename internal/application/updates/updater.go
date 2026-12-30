@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -105,6 +106,7 @@ func (u *Updater) carryOut(ctx context.Context, order kind) error {
 		paths[system.Host] = system.Path
 	}
 	u.progress.Built(paths)
+	u.keepAll(paths)
 	u.distribute(ctx, paths)
 	return nil
 }
@@ -138,6 +140,16 @@ func (u *Updater) buildCommitted(ctx context.Context, flake nix.Flake) ([]system
 	return systems.Build(ctx, u.flakes, flake, u.lockFile)
 }
 
+// keepAll keeps every system on the builder, which may have to send them
+// again to a node that catches up.
+func (u *Updater) keepAll(paths fleet.Systems) {
+	for host, path := range paths {
+		if err := u.store.Keep(host, path); err != nil {
+			log.Error("Failed to keep a system, which may be collected as garbage", "host", host, "err", err)
+		}
+	}
+}
+
 // distribute leaves this machine for last, since switching may restart ranka
 // and would cut the other nodes off.
 func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
@@ -150,6 +162,9 @@ func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
 			log.Warn("The flake has no system for a node", "node", node.Name)
 		case node.Id() != u.self.Id():
 			deliveries.Go(func() {
+				if slices.Contains(node.Roles, fleet.Depot) {
+					u.stock(ctx, node, paths)
+				}
 				if err := u.deliver(ctx, node, path); err != nil {
 					log.Error("Failed to send a node its system", "node", node.Name, "err", err)
 				}
@@ -159,6 +174,23 @@ func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
 	deliveries.Wait()
 	if own, found := paths[u.self.Name]; found {
 		u.activate(ctx, own)
+	}
+}
+
+// stock sends a depot the systems of the other nodes, to keep.
+func (u *Updater) stock(ctx context.Context, depot fleet.Node, paths fleet.Systems) {
+	open := func(ctx context.Context) (io.ReadWriteCloser, error) { return u.network.Open(ctx, depot.Id()) }
+	for host, path := range paths {
+		if host == depot.Name {
+			continue
+		}
+		err := u.store.Send(ctx, path, open)
+		if err == nil {
+			err = u.network.Send(depot.Id(), message{Kind: kindKeep, System: path, Host: host}.encode())
+		}
+		if err != nil {
+			log.Error("Failed to send a depot the system of another node", "depot", depot.Name, "host", host, "err", err)
+		}
 	}
 }
 
@@ -240,14 +272,20 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 		return err
 	}
 	builder, _ := u.members.Builder()
-	if received.Kind != kindActivate {
+	switch received.Kind {
+	case kindUpdate, kindPublish:
 		if builder.Id() != u.self.Id() {
 			return errors.New("this node is not the builder")
 		}
 		return u.accept(received.Kind)
+	case kindKeep:
+		if builder.Id() != from.Id() || !slices.Contains(u.self.Roles, fleet.Depot) {
+			return errors.New("only a depot keeps systems, and only from the builder")
+		}
+		return u.store.Keep(received.Host, received.System)
 	}
-	if builder.Id() != from.Id() {
-		return errors.New("only the builder sends systems")
+	if !u.members.Supplies(from.Id()) {
+		return errors.New("only the builder and the depots send systems")
 	}
 	// Only the latest system matters, so it replaces one still waiting.
 	select {
@@ -258,10 +296,10 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 	return nil
 }
 
-// Serve lets the builder add systems to this machine's store.
+// Serve lets the builder and the depots add systems to this machine's store.
 func (u *Updater) Serve(ctx context.Context, from fleet.Node, stream io.ReadWriteCloser) {
-	if builder, _ := u.members.Builder(); builder.Id() != from.Id() {
-		log.Warn("Refused a stream, since only the builder sends systems", "node", from.Name)
+	if !u.members.Supplies(from.Id()) {
+		log.Warn("Refused a stream, since only the builder and the depots send systems", "node", from.Name)
 		return
 	}
 	defer u.progress.Begin(fleet.Receiving)()

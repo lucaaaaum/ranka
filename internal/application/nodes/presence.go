@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -59,7 +60,7 @@ func NewPresence(self fleet.Node, members fleet.Fleet, system nix.SystemService,
 		p.nodes[node.Id()] = node
 		p.others = append(p.others, &other{node: node, since: p.started})
 	}
-	if slices.Contains(self.Roles, fleet.Builder) {
+	if keeps(self) {
 		latest, err := repository.Load()
 		if err != nil {
 			log.Warn("Failed to read the systems of the last update, so nobody knows which nodes are updated until the next one", "err", err)
@@ -124,10 +125,16 @@ func (p *Presence) ownReport() report {
 	if len(p.activities) > 0 {
 		own.Activity = *p.activities[len(p.activities)-1]
 	}
-	if slices.Contains(p.self.Roles, fleet.Builder) {
+	if keeps(p.self) {
 		own.Latest = p.latest
 	}
 	return own
+}
+
+// keeps tells whether the node knows the systems of the last update on its
+// own: the builder, which built them, and every depot, which keeps them.
+func keeps(node fleet.Node) bool {
+	return slices.Contains(node.Roles, fleet.Builder) || slices.Contains(node.Roles, fleet.Depot)
 }
 
 func (p *Presence) tellWatchers() {
@@ -182,6 +189,13 @@ func (p *Presence) Switched(system nix.StorePath, err error) {
 	}
 	p.mutex.Unlock()
 	p.signal()
+}
+
+// Latest gives the systems of the last update, as far as this node knows.
+func (p *Presence) Latest() fleet.Systems {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	return maps.Clone(p.latest)
 }
 
 // Watch gives the status and a channel that is closed once it changes, while
@@ -267,14 +281,41 @@ func (l listener) Received(from fleet.NodeId, message []byte) {
 	case err != nil:
 		log.Warn("Ignored a report", "node", l.nodes[from].Name, "err", err)
 	default:
+		var learned fleet.Systems
 		l.change(from, func(other *other) {
 			other.report = received
-			if slices.Contains(other.node.Roles, fleet.Builder) {
+			if l.learnsFrom(other.node, received) {
+				if !maps.Equal(l.latest, received.Latest) {
+					learned = received.Latest
+				}
 				l.latest = received.Latest
 			}
 		})
+		if learned != nil && slices.Contains(l.self.Roles, fleet.Depot) {
+			if err := l.repository.Save(learned); err != nil {
+				log.Error("Failed to save the systems of the last update, so a restart forgets them", "err", err)
+			}
+		}
 		l.tellWatchers()
 	}
+}
+
+// learnsFrom takes the systems of the last update from the builder, or from a
+// depot while the builder is away, since the depot learned them from it.
+// The mutex must be held.
+func (p *Presence) learnsFrom(node fleet.Node, received report) bool {
+	if slices.Contains(node.Roles, fleet.Builder) {
+		return true
+	}
+	if !slices.Contains(node.Roles, fleet.Depot) || received.Latest == nil || slices.Contains(p.self.Roles, fleet.Builder) {
+		return false
+	}
+	for _, other := range p.others {
+		if slices.Contains(other.node.Roles, fleet.Builder) && other.connected {
+			return false
+		}
+	}
+	return true
 }
 
 func (l listener) Left(node fleet.NodeId) {

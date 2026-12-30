@@ -70,6 +70,7 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
+			tasks.Go(func() { updater.CatchUp(ctx, presence.Watch, presence.Latest) })
 			tasks.Go(func() { control.Serve(ctx, orders, updater.Update, updater.Publish, presence.Status) })
 			tasks.Go(func() { control.ServeState(ctx, readers, presence.Watch) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())

@@ -38,13 +38,16 @@ func systemOf(host nix.Host) nix.StorePath {
 type world struct {
 	hosts  []nix.Host
 	broken []string
-	hold   chan struct{}
+	// stocking lets a node get the systems of others, as a depot does.
+	stocking bool
+	hold     chan struct{}
 
 	mutex      sync.Mutex
 	events     []string
 	activities []string
 	built      fleet.Systems
 	switched   []string
+	kept       []string
 }
 
 func (w *world) record(event string) error {
@@ -107,13 +110,24 @@ func (w *world) Send(ctx context.Context, path nix.StorePath, open func(context.
 	if err != nil {
 		return err
 	}
-	if to := stream.(streamTo); path != systemOf(to.host) {
+	if to := stream.(streamTo); path != systemOf(to.host) && !w.stocking {
 		return errors.New("the system of another host")
 	}
 	return nil
 }
 
 func (w *world) Receive(context.Context, io.ReadWriteCloser) error { return w.record("receive") }
+
+// Keep is recorded apart, since only a few tests care.
+func (w *world) Keep(host nix.Host, path nix.StorePath) error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	if path != systemOf(host) {
+		return errors.New("the system of another host")
+	}
+	w.kept = append(w.kept, string(host))
+	return nil
+}
 
 // streamTo stands for a stream to a node.
 type streamTo struct {
@@ -380,5 +394,129 @@ func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 	updater.Serve(t.Context(), ada, nil)
 	if got := w.recorded(); !slices.Equal(got, []string{"receive"}) {
 		t.Errorf("did %q for the builder", got)
+	}
+}
+
+func TestBuilderStocksTheDepots(t *testing.T) {
+	depot := node("machado", fleet.Depot)
+	w := &world{hosts: []nix.Host{"ada", "machado", "grace"}, stocking: true}
+	updater := New(ada, fleet.Fleet{ada, depot, grace}, "/lock", w, false, wire{world: w}, w, w, w, w)
+	if err := updater.carryOut(t.Context(), kindPublish); err != nil {
+		t.Fatal(err)
+	}
+	got := w.recorded()
+	for _, want := range []string{
+		`send machado {"kind":"keep","system":"` + string(systemOf("ada")) + `","host":"ada"}`,
+		`send machado {"kind":"keep","system":"` + string(systemOf("grace")) + `","host":"grace"}`,
+		"send machado " + activateMessage("machado"),
+		"send grace " + activateMessage("grace"),
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("did not %q: %q", want, got)
+		}
+	}
+	slices.Sort(w.kept)
+	if want := []string{"ada", "grace", "machado"}; !slices.Equal(w.kept, want) {
+		t.Errorf("the builder kept %q, want %q", w.kept, want)
+	}
+
+	w = &world{hosts: []nix.Host{"ada", "grace"}, broken: []string{"copy machado"}}
+	updater = New(ada, fleet.Fleet{ada, depot, grace}, "/lock", w, false, wire{world: w}, w, w, w, w)
+	updater.stock(t.Context(), depot, fleet.Systems{"grace": systemOf("grace")})
+	if slices.ContainsFunc(w.recorded(), func(event string) bool { return strings.Contains(event, "keep") }) {
+		t.Errorf("told the depot to keep a system it did not get: %q", w.recorded())
+	}
+}
+
+func TestDepotsKeepAndSupply(t *testing.T) {
+	depot := node("machado", fleet.Depot)
+	members := fleet.Fleet{ada, depot, grace}
+	keep := func(host nix.Host) []byte {
+		return message{Kind: kindKeep, System: systemOf(host), Host: host}.encode()
+	}
+
+	w := &world{}
+	keeper := New(depot, members, "", nil, false, wire{world: w}, w, w, w, w)
+	keeper.Receive(ada, keep("grace"))
+	keeper.Receive(grace, keep("ada"))
+	keeper.Receive(ada, message{Kind: kindKeep, System: systemOf("ada")}.encode())
+	if want := []string{"grace"}; !slices.Equal(w.kept, want) {
+		t.Errorf("the depot kept %q, want %q", w.kept, want)
+	}
+	peasant := &world{}
+	New(grace, members, "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Receive(ada, keep("grace"))
+	if len(peasant.kept) != 0 {
+		t.Errorf("a node that is not a depot kept %q", peasant.kept)
+	}
+
+	receiver := start(t, grace, members, peasant)
+	receiver.Receive(depot, []byte(activateMessage("grace")))
+	eventually(t, "the switch to what a depot sent", func() bool {
+		return slices.Contains(peasant.recorded(), "activate "+string(systemOf("grace")))
+	})
+	receiver.Serve(t.Context(), depot, nil)
+	if !slices.Contains(peasant.recorded(), "receive") {
+		t.Error("refused a stream from a depot")
+	}
+}
+
+// watcher stands for the status as Presence sees it.
+type watcher struct {
+	mutex   sync.Mutex
+	status  fleet.Status
+	changed chan struct{}
+}
+
+func (w *watcher) watch() (fleet.Status, <-chan struct{}) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return slices.Clone(w.status), w.changed
+}
+
+func (w *watcher) set(status ...fleet.NodeStatus) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	w.status = status
+	close(w.changed)
+	w.changed = make(chan struct{})
+}
+
+func TestSuppliersSendTheNodesBehindTheirSystem(t *testing.T) {
+	depot := node("machado", fleet.Depot)
+	members := fleet.Fleet{ada, depot, grace}
+	latest := func() fleet.Systems { return fleet.Systems{"grace": systemOf("grace")} }
+	behind := fleet.NodeStatus{Node: grace, Connected: true, Update: fleet.Outdated, Since: time.Unix(1, 0)}
+	back := behind
+	back.Since = time.Unix(2, 0)
+	sentTo := func(w *world) int {
+		return len(slices.DeleteFunc(w.recorded(), func(event string) bool { return event != "send grace "+activateMessage("grace") }))
+	}
+	run := func(self fleet.Node, w *world, first ...fleet.NodeStatus) *watcher {
+		watched := &watcher{status: first, changed: make(chan struct{})}
+		updater := New(self, members, "", nil, false, wire{world: w}, w, w, w, w)
+		ctx, cancel := context.WithCancel(t.Context())
+		var running sync.WaitGroup
+		running.Go(func() { updater.CatchUp(ctx, watched.watch, latest) })
+		t.Cleanup(func() { cancel(); running.Wait() })
+		return watched
+	}
+
+	builder := &world{}
+	watched := run(ada, builder, fleet.NodeStatus{Node: ada, Connected: true}, behind)
+	eventually(t, "the builder sending a node behind its system", func() bool { return sentTo(builder) == 1 })
+	watched.set(fleet.NodeStatus{Node: ada, Connected: true}, behind)
+	watched.set(fleet.NodeStatus{Node: ada, Connected: true}, back)
+	eventually(t, "a second sending once the node came back", func() bool { return sentTo(builder) == 2 })
+
+	keeper := &world{}
+	watched = run(depot, keeper, fleet.NodeStatus{Node: depot, Connected: true}, fleet.NodeStatus{Node: ada, Connected: true}, behind)
+	watched.set(fleet.NodeStatus{Node: depot, Connected: true}, fleet.NodeStatus{Node: ada}, behind)
+	eventually(t, "the depot sending a node behind its system", func() bool { return sentTo(keeper) == 1 })
+
+	peasant := &world{}
+	watched = run(grace, peasant, fleet.NodeStatus{Node: grace, Connected: true}, fleet.NodeStatus{Node: ada}, fleet.NodeStatus{Node: depot})
+	watched.set(fleet.NodeStatus{Node: grace, Connected: true, Update: fleet.Outdated}, fleet.NodeStatus{Node: ada}, fleet.NodeStatus{Node: depot})
+	if len(peasant.recorded()) != 0 {
+		t.Errorf("a node that supplies nothing did %q", peasant.recorded())
 	}
 }

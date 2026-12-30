@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"crypto/ed25519"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,5 +62,26 @@ func TestParsePublicKey(t *testing.T) {
 		if _, err := ParsePublicKey(text); err == nil {
 			t.Errorf("ParsePublicKey(%q) gave no error", text)
 		}
+	}
+}
+
+func TestSuppliers(t *testing.T) {
+	ada := Node{Name: "ada", PublicKey: key("a"), Roles: []Role{Depot}}
+	machado := Node{Name: "machado", PublicKey: key("m"), Roles: []Role{Builder, Depot}}
+	grace := Node{Name: "grace", PublicKey: key("g")}
+	capitu := Node{Name: "capitu", PublicKey: key("c"), Roles: []Role{Depot}}
+	members := Fleet{ada, machado, grace, capitu}
+	var names []string
+	for _, node := range members.Suppliers() {
+		names = append(names, string(node.Name))
+	}
+	if want := []string{"machado", "ada", "capitu"}; !slices.Equal(names, want) {
+		t.Errorf("Suppliers = %q, want %q", names, want)
+	}
+	if !members.Supplies(ada.Id()) || members.Supplies(grace.Id()) {
+		t.Error("Supplies mistook a node")
+	}
+	if role, err := ParseRole("depot"); err != nil || role != Depot {
+		t.Errorf("ParseRole(depot) = %q, %v", role, err)
 	}
 }

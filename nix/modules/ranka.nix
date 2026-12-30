@@ -82,11 +82,19 @@ in
               description = "The public key `ranka keygen` printed when it created the node's private key.";
             };
             roles = mkOption {
-              type = types.listOf (types.enum [ "builder" ]);
+              type = types.listOf (
+                types.enum [
+                  "builder"
+                  "depot"
+                ]
+              );
               default = [ ];
               description = ''
                 What the node does besides receiving updates. The `builder`, one
-                per fleet, builds every system and sends each node its own.
+                per fleet, builds every system and sends each node its own. A
+                `depot`, such as a server that is always on, also gets and keeps
+                the system of every node, and sends it to a node that comes back
+                while the builder is off.
               '';
             };
           };

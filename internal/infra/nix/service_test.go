@@ -179,3 +179,30 @@ func TestAnotherLock(t *testing.T) {
 		}
 	}
 }
+
+func TestKeep(t *testing.T) {
+	service := NewService(nil)
+	service.gcRoots = filepath.Join(t.TempDir(), "gcroots", "ranka")
+	other := nix.StorePath("/nix/store/" + strings.Repeat("b", 32) + "-nixos-system-ada")
+	for _, path := range []nix.StorePath{system, other} {
+		if err := service.Keep("ada", path); err != nil {
+			t.Fatal(err)
+		}
+		if target, err := os.Readlink(filepath.Join(service.gcRoots, "ada")); err != nil || target != string(path) {
+			t.Errorf("ada's root points to %q, %v, want %q", target, err, path)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(service.gcRoots, "machado.new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(service.gcRoots, "machado.new", "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Keep("machado", system); err == nil {
+		t.Error("Keep gave no error with a link it can't replace")
+	}
+	service.gcRoots = "/proc/self/ranka"
+	if err := service.Keep("ada", system); err == nil {
+		t.Error("Keep gave no error without a place for its roots")
+	}
+}

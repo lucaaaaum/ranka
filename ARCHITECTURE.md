@@ -57,7 +57,7 @@ status_group = "wheel"           # who may read it besides root; by default, nob
 name = "ada"                     # its host in nixosConfigurations
 address = "ada.example.org:7265"
 public_key = "…"                 # what ranka keygen printed
-roles = ["builder"]              # default none; one builder at most
+roles = ["builder"]              # default none; "builder" (one at most) and "depot"
 
 [[nodes]]
 name = "machado"
@@ -77,7 +77,7 @@ A node's id is the SHA-256 of its public key.
 4. The builder builds every `nixosConfigurations.<host>` in a single `nix build`, so Nix shares the work among them. An update builds with the lock it just wrote. A publication builds with the committed lock, unless the state directory still holds the lock of the last update, which happens when that lock never reached the repository (`push_lock = false`, or a refused push): then it builds with that one, so a publication never takes the fleet back to older inputs. Nix may never change the lock while it builds, so a lock that misses an input of the flake is an error. If a build fails, no node gets anything and the repository keeps its lock.
 5. For an update, the builder commits the lock to the repository and pushes it, if it changed, and then removes it from the state directory. It never forces: when someone pushed during the build, the push is refused and the next update tries again. Failing to push is logged, and the update goes on.
 6. The builder sends each node its system, all at once, then tells it to switch. A node out of reach is left behind until the next update or publication, without stopping the others.
-7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
+7. Each node makes the system its profile and switches to it. It takes systems only from the builder and the depots. The builder switches last, since that may restart ranka.
 
 Each node tells the others when its switch to the system of the last update failed, so `ranka status` shows `switch failed` rather than `outdated` for it; the error itself is only in its own logs. A node forgets this when it restarts.
 
@@ -87,9 +87,15 @@ The builder keeps the systems of the last update that built, one per host, in `s
 
 `internal/application/nodes` has every node report to all the others which system it runs, which nodes it is connected to and what it is doing for an update, when a node joins or leaves, when what it does changes, and, checking every 10 s, when its system changed without ranka. The builder's reports also carry the systems of the last update. So any node can tell the state of the whole fleet at once, without asking. What it last heard from a node that left still counts, unless that node was in the middle of an update. The state is unknown when there was no update since the builder began to keep the systems, or when the node has not reported, as one that runs v0.1.0.
 
+### Depots
+
+A node with the `depot` role, such as a server that is always on, keeps the system of every node, so a node that was off while the builder was on, as a laptop may be, still gets its own when the builder is off. On every update or publication, the builder sends each depot, besides its own system, the system of every other host, and tells it to keep them. A depot takes that only from the builder, and keeps each host's latest system as a link in `/nix/var/nix/gcroots/ranka/<host>`, so collecting garbage never removes it. The builder keeps every system it builds the same way.
+
+The builder and the depots are the suppliers, and a node takes streams and systems from any of them. A supplier sends the system of the last update to every node that is connected, outdated and doing nothing, once per connection, so a node whose switch failed is not sent it again and again. The builder does it when it is not updating. A depot does it only when no supplier before it is connected to it: the builder first, then the depots in the order the fleet declares them. A depot also saves the systems of the last update, which it learns from the builder's reports, in its own `systems.json`, and tells them in its reports, so the other nodes know who is updated while the builder is away.
+
 ### Sending a system
 
-A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. A transfer through which nothing passes for five minutes is cut, so a node that hangs never holds the update up for good: it is left behind, as one out of reach. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
+A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder and the [depots](#depots) alone. A transfer through which nothing passes for five minutes is cut, so a node that hangs never holds the update up for good: it is left behind, as one out of reach. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
 
 The repository comes from the flake's reference: `github:machado/fleet` is fetched from and pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and a builder refuses to start with it. With `repository` set, the builder fetches, builds and pushes there instead, a mirror for example. `internal/infra/git` fulfills the `FlakeRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
@@ -141,7 +147,7 @@ services.ranka = {
     ada = {
       address = "ada.example.org:7265";
       publicKey = "…";             # what ranka keygen printed
-      roles = [ "builder" ];       # default none
+      roles = [ "builder" ];       # default none; also "depot"
     };
     machado = {
       address = "machado.example.org:7265";
@@ -214,8 +220,12 @@ ranka uses only Nix itself: no Colmena, no binary cache, no CI server, webhook o
 
 ### Catching up
 
+[Depots](#depots) already send a node that comes back the system of the last update, without rounds or signed orders. The rest of this section is not built yet.
+
 A node that was off during a round comes back behind. When it reconnects, it compares the highest round its neighbours have seen with the last round it applied. If it is behind, it asks any node for the signed order of the latest round, and applies only that one when it missed several; the system comes from the builder or from any node that already has the path in its store. Since the order is signed by a king, it does not matter who delivers it. Catching up is not a new round, so it needs no talking stick.
 
 ### Security
 
 Telling a node to switch systems amounts to root on it, so every node has a key pair, always. Every order is signed by a king, and a node acts on it only when the signature belongs to a king declared in the fleet. The builder signs what it builds with `nix store sign`, and every node lists the builders' keys in `trusted-public-keys`, so it accepts only systems a builder of the fleet made. Secrets go through sops-nix and are decrypted only on the node that uses them.
+
+Signed orders only protect a node once the builder can no longer act on it without one. Today a supplier talks to a node's Nix daemon as a trusted client, since `ranka node` runs as root, which already gives it root on that node whatever an order says. So, before orders are signed, a node must receive systems as an untrusted client of its store, which accepts only paths signed by a builder whose key it lists in `trusted-public-keys` (`require-sigs`), and switch only to a system that an order signed by a king names.
