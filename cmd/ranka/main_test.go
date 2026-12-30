@@ -18,6 +18,8 @@ func fakeNix(_ context.Context, _ string, args ...string) ([]byte, error) {
 		return nil, errors.New("nix failed")
 	case strings.Contains(line, " eval "):
 		return []byte(`["ada"]`), nil
+	case strings.Contains(line, " build "):
+		return []byte(`[{"outputs":{"out":"` + adaSystem + `"}}]`), nil
 	default:
 		return []byte(adaSystem + "\n"), nil
 	}

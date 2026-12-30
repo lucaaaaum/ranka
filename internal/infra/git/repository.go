@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,20 +32,31 @@ func NewFlakeRepository(command func(ctx context.Context, name string, args ...s
 }
 
 // Fetch clones again every time, so nothing left by an update that was cut
-// short gets in the way.
-func (r *FlakeRepository) Fetch(ctx context.Context) (string, error) {
-	if err := os.RemoveAll(r.clone); err != nil {
+// short gets in the way. The clone is shallow, which Nix must be told.
+func (r *FlakeRepository) Fetch(ctx context.Context) (nix.Flake, error) {
+	clone, err := filepath.Abs(r.clone)
+	if err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(clone); err != nil {
 		return "", err
 	}
 	args := []string{"clone", "--quiet", "--depth=1"}
 	if r.repository.Branch != "" {
 		args = append(args, "--branch="+r.repository.Branch)
 	}
-	if _, err := r.command(ctx, "git", append(args, "--", r.repository.URL, r.clone)...); err != nil {
+	if _, err := r.command(ctx, "git", append(args, "--", r.repository.URL, clone)...); err != nil {
 		return "", err
 	}
 	commit, err := r.git(ctx, "rev-parse", "HEAD")
-	return strings.TrimSpace(string(commit)), err
+	if err != nil {
+		return "", err
+	}
+	query := url.Values{"rev": {strings.TrimSpace(string(commit))}, "shallow": {"1"}}
+	if r.repository.Dir != "" {
+		query.Set("dir", r.repository.Dir)
+	}
+	return nix.ParseFlake(fmt.Sprintf("git+file://%s?%s", clone, query.Encode()))
 }
 
 func (r *FlakeRepository) git(ctx context.Context, args ...string) ([]byte, error) {
@@ -63,13 +76,22 @@ func (r *FlakeRepository) PushLock(ctx context.Context, lockFile string) error {
 		return err
 	}
 	changes, err := r.git(ctx, "status", "--porcelain", "--", path)
-	if err != nil || len(changes) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(changes) == 0 {
+		return r.handOver(lockFile)
 	}
 	if _, err := r.git(ctx, "-c", "user.name="+author, "-c", "user.email="+author+"@localhost", "-c", "commit.gpgSign=false",
 		"commit", "--quiet", "--message", message); err != nil {
 		return err
 	}
-	_, err = r.git(ctx, "push", "--quiet", "origin", "HEAD")
-	return err
+	if _, err := r.git(ctx, "push", "--quiet", "origin", "HEAD"); err != nil {
+		return err
+	}
+	return r.handOver(lockFile)
+}
+
+func (r *FlakeRepository) handOver(lockFile string) error {
+	return os.Remove(lockFile)
 }

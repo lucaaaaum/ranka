@@ -75,7 +75,9 @@ func checkPinned(flake nix.Flake) error {
 	return nil
 }
 
-func (w *world) Fetch(context.Context) (string, error) { return "abc", w.record("fetch") }
+func (w *world) Fetch(context.Context) (nix.Flake, error) {
+	return "git+file:///fleet?rev=abc", w.record("fetch")
+}
 
 func (w *world) PushLock(_ context.Context, lockFile string) error {
 	return w.record("push " + lockFile)
@@ -85,8 +87,15 @@ func (w *world) Hosts(context.Context, nix.Flake, string) ([]nix.Host, error) {
 	return w.hosts, nil
 }
 
-func (w *world) BuildSystem(_ context.Context, flake nix.Flake, lockFile string, host nix.Host) (nix.StorePath, error) {
-	return systemOf(host), errors.Join(checkPinned(flake), w.record("build "+string(host)+" "+lockFile))
+func (w *world) BuildSystems(_ context.Context, flake nix.Flake, lockFile string, hosts []nix.Host) ([]nix.StorePath, error) {
+	var paths []nix.StorePath
+	for _, host := range hosts {
+		if err := errors.Join(checkPinned(flake), w.record("build "+string(host)+" "+lockFile)); err != nil {
+			return nil, err
+		}
+		paths = append(paths, systemOf(host))
+	}
+	return paths, nil
 }
 
 func (w *world) Sign(context.Context, nix.StorePath, string) error { return nil }
@@ -157,7 +166,7 @@ func (w *world) Built(systems fleet.Systems) { w.built = systems }
 
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
-	updater := New(self, members, "git+file:///fleet", "/lock", w, true, wire{world: w}, w, w, w, w)
+	updater := New(self, members, "/lock", w, true, wire{world: w}, w, w, w, w)
 	var running sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	running.Go(func() { updater.Run(ctx) })
@@ -228,7 +237,7 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 func TestBuilderPublishesTheRepositoryAsItIs(t *testing.T) {
 	for _, broken := range []bool{false, true} {
 		w := &world{hosts: []nix.Host{"ada", "machado"}}
-		want := []string{"fetch", "build ada ", "build machado "}
+		want := []string{"fetch", "build ada /lock", "build machado /lock"}
 		if broken {
 			w.broken = want[2:]
 		} else {
@@ -247,20 +256,12 @@ func TestBuilderPublishesTheRepositoryAsItIs(t *testing.T) {
 
 func TestBuilderKeepsTheLockToItself(t *testing.T) {
 	w := &world{hosts: []nix.Host{"ada"}}
-	updater := New(ada, members, "git+file:///fleet", "/lock", w, false, wire{world: w}, w, w, w, w)
+	updater := New(ada, members, "/lock", w, false, wire{world: w}, w, w, w, w)
 	if err := updater.carryOut(t.Context(), kindUpdate); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"fetch", "lock", "build ada /lock", "activate " + string(systemOf("ada"))}; !slices.Equal(w.recorded(), want) {
 		t.Errorf("did %q, want %q", w.recorded(), want)
-	}
-}
-
-func TestBuilderRefusesAFlakeWithoutARepository(t *testing.T) {
-	w := &world{}
-	updater := New(ada, members, "/fleet", "/lock", w, true, wire{world: w}, w, w, w, w)
-	if err := updater.carryOut(t.Context(), kindPublish); err == nil {
-		t.Error("published a flake that is in no repository")
 	}
 }
 
@@ -279,7 +280,7 @@ func TestUpdaterTellsItsProgress(t *testing.T) {
 	}
 
 	peasant := &world{}
-	New(machado, members, "", "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
+	New(machado, members, "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
 	if want := []string{"begin receiving", "end receiving"}; !slices.Equal(peasant.activities, want) {
 		t.Errorf("the other node told %q, want %q", peasant.activities, want)
 	}
@@ -325,7 +326,7 @@ func TestOtherNodesAskTheBuilder(t *testing.T) {
 
 func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 	w := &world{}
-	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", nil, false, wire{world: w}, w, w, w, w)
 	for _, ignored := range []struct {
 		from    fleet.Node
 		content string
@@ -359,7 +360,7 @@ func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 
 func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 	w := &world{broken: []string{"receive"}}
-	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", nil, false, wire{world: w}, w, w, w, w)
 
 	updater.Serve(t.Context(), grace, nil)
 	if got := w.recorded(); len(got) != 0 {

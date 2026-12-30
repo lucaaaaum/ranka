@@ -99,7 +99,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("test -e /switched", timeout=120)
         machine.succeed(f"grep '^{name} one$' /nix/var/nix/profiles/system/motto")
         machine.wait_for_unit("ranka.service")
-    ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
+    ada.succeed("test ! -e /var/lib/ranka/flake.lock")
     ada.succeed("test $(git -C /root/fleet.git rev-list --count main) = 2")
     for machine in (ada, machado):
         machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 2", timeout=60)
@@ -113,7 +113,7 @@ pkgs.testers.runNixOSTest {
     ada.succeed("systemctl start ranka-update.service")
     for name, machine in (("ada", ada), ("machado", machado)):
         machine.wait_until_succeeds(f"grep '^{name} two$' /nix/var/nix/profiles/system/motto", timeout=120)
-    ada.succeed("git -C /root/fleet.git show main:flake.lock | cmp - /var/lib/ranka/flake.lock")
+    ada.succeed("test ! -e /var/lib/ranka/flake.lock")
     ada.succeed("test \"$(git -C /root/fleet.git log --format=%an main)\" = \"$(printf 'ranka\\nranka\\nMachado')\"")
 
     for machine in (ada, machado):
