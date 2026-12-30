@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -43,6 +44,7 @@ type world struct {
 	events     []string
 	activities []string
 	built      fleet.Systems
+	switched   []string
 }
 
 func (w *world) record(event string) error {
@@ -164,6 +166,12 @@ func (w *world) tell(change fleet.Activity) {
 
 func (w *world) Built(systems fleet.Systems) { w.built = systems }
 
+func (w *world) Switched(system nix.StorePath, err error) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	w.switched = append(w.switched, string(system)+" "+fmt.Sprint(err == nil))
+}
+
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
 	updater := New(self, members, "/lock", w, true, wire{world: w}, w, w, w, w)
@@ -277,6 +285,9 @@ func TestUpdaterTellsItsProgress(t *testing.T) {
 	}
 	if want := (fleet.Systems{"ada": systemOf("ada"), "machado": systemOf("machado")}); !maps.Equal(builder.built, want) {
 		t.Errorf("the builder built %v, want %v", builder.built, want)
+	}
+	if want := []string{string(systemOf("ada")) + " true"}; !slices.Equal(builder.switched, want) {
+		t.Errorf("the builder told its switches as %q, want %q", builder.switched, want)
 	}
 
 	peasant := &world{}

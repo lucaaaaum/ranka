@@ -16,8 +16,8 @@ import (
 )
 
 const knownState = `{"nodes":[` +
-	`{"name":"ada","self":true,"roles":["builder"],"address":"","connected":true,"since":"1970-01-01T00:00:01Z","system":"outdated","activity":"switching","peers":[]},` +
-	`{"name":"machado","self":false,"roles":[],"address":"machado:7265","connected":false,"since":"1970-01-01T00:00:02Z","system":"unknown","activity":null,"peers":null}` +
+	`{"name":"ada","self":true,"roles":["builder"],"address":"","connected":true,"since":"1970-01-01T00:00:01Z","system":"outdated","failed":false,"activity":"switching","peers":[]},` +
+	`{"name":"machado","self":false,"roles":[],"address":"machado:7265","connected":false,"since":"1970-01-01T00:00:02Z","system":"unknown","failed":false,"activity":null,"peers":null}` +
 	"]}\n"
 
 // source stands for a node whose state changes.

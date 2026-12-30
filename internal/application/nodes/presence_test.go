@@ -235,6 +235,29 @@ func TestBuilderRemembersTheLastUpdate(t *testing.T) {
 	expect(t, presence, "with a broken disk", updated...)
 }
 
+func TestFailedSwitchesAreTold(t *testing.T) {
+	m := &machine{system: oldSystem}
+	presence := NewPresence(ada, members, m, m)
+	presence.Built(fleet.Systems{"ada": newSystem})
+	presence.Switched(newSystem, errors.New("broken"))
+	if status := presence.Status(); status[0].Update != fleet.Failed {
+		t.Errorf("after a failed switch the builder is %q", status[0].Update)
+	}
+	if report := presence.ownReport(); report.Failed != newSystem {
+		t.Errorf("the report tells %q failed", report.Failed)
+	}
+	presence.Switched(newSystem, nil)
+	if status := presence.Status(); status[0].Update != fleet.Outdated {
+		t.Errorf("after a switch that worked the builder is %q", status[0].Update)
+	}
+
+	run(t, NewPresence(machado, members, m, m), m, func(_ context.Context, listener fleet.Listener) {
+		listener.Joined(ada.Id())
+		listener.Received(ada.Id(), report{System: oldSystem, Failed: newSystem, Latest: fleet.Systems{"ada": newSystem}}.encode())
+		listener.Received(ada.Id(), report{System: oldSystem, Failed: "not a path"}.encode())
+	})
+}
+
 func TestNodeReportsItsChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &machine{system: oldSystem}

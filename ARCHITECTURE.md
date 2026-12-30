@@ -16,7 +16,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka publish` sends the whole fleet the flake as it is in its repository, for a change in the configuration alone: it is `ranka update` without updating `flake.lock` and without pushing anything. A change reaches the fleet only once it is pushed to the repository.
 
-`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running. `--json` prints the same as [other programs](#other-programs) read.
+`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated`, `switch failed` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running. `--json` prints the same as [other programs](#other-programs) read.
 
 `ranka nodes list` shows how the nodes are connected among themselves: how many nodes each one is connected to, and which ones it is not. `ranka nodes <node> list` lists the nodes that node is connected to. Both come from what each node told this machine's node, so they are unknown for a node that is not connected to it. They need root, as `ranka status` does.
 
@@ -34,7 +34,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 Signing is the only operation not used yet.
 
-The switch runs in a transient systemd unit, `ranka-switch`, since it may restart ranka's own service, which would kill a switch that ran inside it.
+The switch runs in a transient systemd unit, `ranka-switch`, since it may restart ranka's own service, which would kill a switch that ran inside it. When a switch that a previous ranka started is still running, the next one waits for it to end, since two switches must never run at once.
 
 ## Configuration
 
@@ -79,17 +79,17 @@ A node's id is the SHA-256 of its public key.
 6. The builder sends each node its system, all at once, then tells it to switch. A node out of reach is left behind until the next update or publication, without stopping the others.
 7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
 
-How each node fared is only in its own logs.
+Each node tells the others when its switch to the system of the last update failed, so `ranka status` shows `switch failed` rather than `outdated` for it; the error itself is only in its own logs. A node forgets this when it restarts.
 
 ### Who is updated
 
-The builder keeps the systems of the last update that built, one per host, in `systems.json` in the state directory. A node is updated when it runs (`/run/current-system`) the one built for it, and outdated when it runs any other: it was out of reach, its switch failed, or someone switched it by hand. It says nothing about newer versions of the flake's inputs.
+The builder keeps the systems of the last update that built, one per host, in `systems.json` in the state directory, which it replaces at once and syncs to disk. A node is updated when it runs (`/run/current-system`) the one built for it, and outdated when it runs any other: it was out of reach, its switch failed, or someone switched it by hand. It says nothing about newer versions of the flake's inputs.
 
 `internal/application/nodes` has every node report to all the others which system it runs, which nodes it is connected to and what it is doing for an update, when a node joins or leaves, when what it does changes, and, checking every 10 s, when its system changed without ranka. The builder's reports also carry the systems of the last update. So any node can tell the state of the whole fleet at once, without asking. What it last heard from a node that left still counts, unless that node was in the middle of an update. The state is unknown when there was no update since the builder began to keep the systems, or when the node has not reported, as one that runs v0.1.0.
 
 ### Sending a system
 
-A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
+A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. A transfer through which nothing passes for five minutes is cut, so a node that hangs never holds the update up for good: it is left behind, as one out of reach. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
 
 The repository comes from the flake's reference: `github:machado/fleet` is fetched from and pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and a builder refuses to start with it. With `repository` set, the builder fetches, builds and pushes there instead, a mirror for example. `internal/infra/git` fulfills the `FlakeRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
@@ -118,6 +118,7 @@ Any program of the machine can follow the state of the fleet through a Unix sock
 - The node the program talks to comes first, the only one with `self`.
 - `since` is when `connected` last changed, or when ranka started.
 - `system` is `updated`, `outdated` or `unknown`, as [Who is updated](#who-is-updated) tells.
+- `failed` is `true` for an outdated node that tried to switch to the system of the last update and could not.
 - `activity` is `building`, `sending`, `receiving` or `switching`, and `null` when the node is not in an update.
 - `peers` are the nodes it is connected to, and `null` when that is unknown.
 

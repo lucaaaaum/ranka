@@ -107,10 +107,21 @@ type nodeState struct {
 	Connected bool              `json:"connected"`
 	Since     time.Time         `json:"since"`
 	System    fleet.UpdateState `json:"system"`
+	// Failed tells an outdated node that tried to switch and could not.
+	Failed bool `json:"failed"`
 	// Activity is null when the node is doing nothing for an update.
 	Activity *fleet.Activity `json:"activity"`
 	// Peers is null when it is unknown.
 	Peers []nix.Host `json:"peers"`
+}
+
+// systemOf keeps the values programs already know, since a node that failed
+// to switch is outdated too.
+func systemOf(update fleet.UpdateState) fleet.UpdateState {
+	if update == fleet.Failed {
+		return fleet.Outdated
+	}
+	return update
 }
 
 // EncodeState gives the state as a line of JSON.
@@ -128,7 +139,8 @@ func EncodeState(status fleet.Status) []byte {
 			Address:   node.Node.Address,
 			Connected: node.Connected,
 			Since:     node.Since.UTC().Truncate(time.Second),
-			System:    node.Update,
+			System:    systemOf(node.Update),
+			Failed:    node.Update == fleet.Failed,
 			Activity:  activity,
 			Peers:     node.Peers,
 		})

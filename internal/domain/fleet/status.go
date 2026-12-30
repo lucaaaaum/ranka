@@ -28,19 +28,24 @@ type UpdateState string
 const (
 	Updated  UpdateState = "updated"
 	Outdated UpdateState = "outdated"
-	Unknown  UpdateState = "unknown"
+	// Failed is a node that tried to switch to its system and could not.
+	Failed  UpdateState = "failed"
+	Unknown UpdateState = "unknown"
 )
 
 // Systems is what an update built for each host.
 type Systems map[nix.Host]nix.StorePath
 
-// StateOf takes the system the host runs, empty when nobody knows it.
-func (s Systems) StateOf(host nix.Host, running nix.StorePath) UpdateState {
+// StateOf takes the system the host runs, empty when nobody knows it, and the
+// last one it failed to switch to, empty when none.
+func (s Systems) StateOf(host nix.Host, running, failed nix.StorePath) UpdateState {
 	switch latest := s[host]; {
 	case latest == "" || running == "":
 		return Unknown
 	case latest == running:
 		return Updated
+	case latest == failed:
+		return Failed
 	default:
 		return Outdated
 	}

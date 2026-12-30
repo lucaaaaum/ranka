@@ -117,6 +117,9 @@
 - [x] Each node activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`).
 - [ ] Each node checks the round before it activates, then records it.
 - [ ] Whoever ordered the update learns how it went on every node.
+- [x] `ranka status` tells a node whose switch failed from one that was left behind.
+- [x] A transfer that goes silent for five minutes is cut, so a node that hangs never holds the update up.
+- [x] A switch waits for one that a previous ranka started to end.
 - [x] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
 
 ### Catching up
