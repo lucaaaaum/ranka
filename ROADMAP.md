@@ -120,7 +120,7 @@
 - [x] Each node activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`).
 - [ ] Each node checks the round before it activates, then records it.
 - [ ] Whoever ordered the update learns how it went on every node.
-- [x] `ranka status` tells a node whose switch failed from one that was left behind.
+- [x] `ranka status` tells a node whose update failed (not received, or not switched) from one that was left behind.
 - [x] A transfer that goes silent for five minutes is cut, so a node that hangs never holds the update up.
 - [x] A switch waits for one that a previous ranka started to end.
 - [x] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
@@ -140,6 +140,6 @@
 - [x] A key pair per node, always required.
 - [x] Connections between nodes encrypted, and accepted only from the keys the fleet declares.
 - [ ] Every order is signed by a king, and a node acts on it only when the signature belongs to a king of the fleet.
-- [ ] Nodes receive systems as untrusted clients of their store (`require-sigs`), so a supplier cannot act on a node without a king's order.
-- [ ] The builder signs what it builds (`nix store sign`), and every node lists the builders' keys in `trusted-public-keys`.
+- [x] Nodes receive systems as untrusted clients of their store (`require-sigs`), so a supplier hands over only what a builder signed.
+- [x] The builder signs what it builds (`nix store sign`) with its node key, and every node lists the builders' keys in `trusted-public-keys`.
 - [ ] Secrets through sops-nix, decrypted only on the node that uses them.

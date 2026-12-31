@@ -2,9 +2,11 @@ package keys
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -55,5 +57,25 @@ func TestLoadRefusesOtherFiles(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Error("Load gave no error for a missing file")
+	}
+}
+
+func TestWriteSigningKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signing")
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	for range 2 {
+		if err := WriteSigningKey(path, "ranka-ada", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content, err := os.ReadFile(path)
+	if want := "ranka-ada:" + base64.StdEncoding.EncodeToString(key); err != nil || string(content) != want {
+		t.Errorf("wrote %q, %v, want %q", content, err, want)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the key's mode is %v, %v", info.Mode(), err)
+	}
+	if err := WriteSigningKey(filepath.Join(t.TempDir(), "missing", "signing"), "ranka-ada", key); err == nil {
+		t.Error("WriteSigningKey gave no error without a directory")
 	}
 }

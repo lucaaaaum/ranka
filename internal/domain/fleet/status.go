@@ -28,7 +28,7 @@ type UpdateState string
 const (
 	Updated  UpdateState = "updated"
 	Outdated UpdateState = "outdated"
-	// Failed is a node that tried to switch to its system and could not.
+	// Failed is a node that could not get its system, or switch to it.
 	Failed  UpdateState = "failed"
 	Unknown UpdateState = "unknown"
 )

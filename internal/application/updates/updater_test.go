@@ -48,6 +48,8 @@ type world struct {
 	built      fleet.Systems
 	switched   []string
 	kept       []string
+	signed     []string
+	unsignable bool
 }
 
 func (w *world) record(event string) error {
@@ -103,7 +105,16 @@ func (w *world) BuildSystems(_ context.Context, flake nix.Flake, lockFile string
 	return paths, nil
 }
 
-func (w *world) Sign(context.Context, nix.StorePath, string) error { return nil }
+// Sign is recorded apart, since only a few tests care.
+func (w *world) Sign(_ context.Context, path nix.StorePath, keyFile string) error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	if w.unsignable {
+		return errors.New("no key")
+	}
+	w.signed = append(w.signed, string(path)+" "+keyFile)
+	return nil
+}
 
 func (w *world) Send(ctx context.Context, path nix.StorePath, open func(context.Context) (io.ReadWriteCloser, error)) error {
 	stream, err := open(ctx)
@@ -188,7 +199,7 @@ func (w *world) Switched(system nix.StorePath, err error) {
 
 func start(t *testing.T, self fleet.Node, members fleet.Fleet, w *world) *Updater {
 	t.Helper()
-	updater := New(self, members, "/lock", w, true, wire{world: w}, w, w, w, w)
+	updater := New(self, members, "/lock", "/key", w, true, wire{world: w}, w, w, w, w)
 	var running sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	running.Go(func() { updater.Run(ctx) })
@@ -215,6 +226,9 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 	sent := func(host nix.Host) []string {
 		return []string{"copy " + string(host), "send " + string(host) + " " + activateMessage(host)}
 	}
+	undelivered := func(host nix.Host) []string {
+		return []string{"send " + string(host) + ` {"kind":"undelivered","system":"` + string(systemOf(host)) + `"}`}
+	}
 	const push = "push /lock"
 	own := "activate " + string(systemOf("ada"))
 	tests := []struct {
@@ -226,8 +240,8 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 		{name: "every node", hosts: hosts, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
 		{name: "a repository out of reach", hosts: hosts, broken: []string{"fetch"}, want: []string{"fetch"}},
 		{name: "a refused push", hosts: hosts, broken: []string{push}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
-		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado")[:1], sent("grace"), []string{own})},
-		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace")[:1], []string{own})},
+		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado")[:1], undelivered("machado"), sent("grace"), []string{own})},
+		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace")[:1], undelivered("grace"), []string{own})},
 		{name: "a node without a system", hosts: hosts[:2], want: slices.Concat(lockAndBuilds[:4], []string{push}, sent("machado"), []string{own})},
 		{name: "a broken build", hosts: hosts, broken: []string{"build machado /lock"}, want: lockAndBuilds[:4]},
 		{name: "a broken lock", hosts: hosts, broken: []string{"lock"}, want: []string{"fetch", "lock"}},
@@ -278,7 +292,7 @@ func TestBuilderPublishesTheRepositoryAsItIs(t *testing.T) {
 
 func TestBuilderKeepsTheLockToItself(t *testing.T) {
 	w := &world{hosts: []nix.Host{"ada"}}
-	updater := New(ada, members, "/lock", w, false, wire{world: w}, w, w, w, w)
+	updater := New(ada, members, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
 	if err := updater.carryOut(t.Context(), kindUpdate); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +319,7 @@ func TestUpdaterTellsItsProgress(t *testing.T) {
 	}
 
 	peasant := &world{}
-	New(machado, members, "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
+	New(machado, members, "", "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Serve(t.Context(), ada, nil)
 	if want := []string{"begin receiving", "end receiving"}; !slices.Equal(peasant.activities, want) {
 		t.Errorf("the other node told %q, want %q", peasant.activities, want)
 	}
@@ -351,7 +365,7 @@ func TestOtherNodesAskTheBuilder(t *testing.T) {
 
 func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 	w := &world{}
-	updater := New(machado, members, "", nil, false, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 	for _, ignored := range []struct {
 		from    fleet.Node
 		content string
@@ -385,7 +399,7 @@ func TestNodeSwitchesOnlyToWhatTheBuilderSends(t *testing.T) {
 
 func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 	w := &world{broken: []string{"receive"}}
-	updater := New(machado, members, "", nil, false, wire{world: w}, w, w, w, w)
+	updater := New(machado, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 
 	updater.Serve(t.Context(), grace, nil)
 	if got := w.recorded(); len(got) != 0 {
@@ -400,7 +414,7 @@ func TestOnlyTheBuilderReachesTheStore(t *testing.T) {
 func TestBuilderStocksTheDepots(t *testing.T) {
 	depot := node("machado", fleet.Depot)
 	w := &world{hosts: []nix.Host{"ada", "machado", "grace"}, stocking: true}
-	updater := New(ada, fleet.Fleet{ada, depot, grace}, "/lock", w, false, wire{world: w}, w, w, w, w)
+	updater := New(ada, fleet.Fleet{ada, depot, grace}, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
 	if err := updater.carryOut(t.Context(), kindPublish); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +435,7 @@ func TestBuilderStocksTheDepots(t *testing.T) {
 	}
 
 	w = &world{hosts: []nix.Host{"ada", "grace"}, broken: []string{"copy machado"}}
-	updater = New(ada, fleet.Fleet{ada, depot, grace}, "/lock", w, false, wire{world: w}, w, w, w, w)
+	updater = New(ada, fleet.Fleet{ada, depot, grace}, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
 	updater.stock(t.Context(), depot, fleet.Systems{"grace": systemOf("grace")})
 	if slices.ContainsFunc(w.recorded(), func(event string) bool { return strings.Contains(event, "keep") }) {
 		t.Errorf("told the depot to keep a system it did not get: %q", w.recorded())
@@ -436,7 +450,7 @@ func TestDepotsKeepAndSupply(t *testing.T) {
 	}
 
 	w := &world{}
-	keeper := New(depot, members, "", nil, false, wire{world: w}, w, w, w, w)
+	keeper := New(depot, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 	keeper.Receive(ada, keep("grace"))
 	keeper.Receive(grace, keep("ada"))
 	keeper.Receive(ada, message{Kind: kindKeep, System: systemOf("ada")}.encode())
@@ -444,7 +458,7 @@ func TestDepotsKeepAndSupply(t *testing.T) {
 		t.Errorf("the depot kept %q, want %q", w.kept, want)
 	}
 	peasant := &world{}
-	New(grace, members, "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Receive(ada, keep("grace"))
+	New(grace, members, "", "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant).Receive(ada, keep("grace"))
 	if len(peasant.kept) != 0 {
 		t.Errorf("a node that is not a depot kept %q", peasant.kept)
 	}
@@ -493,7 +507,7 @@ func TestSuppliersSendTheNodesBehindTheirSystem(t *testing.T) {
 	}
 	run := func(self fleet.Node, w *world, first ...fleet.NodeStatus) *watcher {
 		watched := &watcher{status: first, changed: make(chan struct{})}
-		updater := New(self, members, "", nil, false, wire{world: w}, w, w, w, w)
+		updater := New(self, members, "", "", nil, false, wire{world: w}, w, w, w, w)
 		ctx, cancel := context.WithCancel(t.Context())
 		var running sync.WaitGroup
 		running.Go(func() { updater.CatchUp(ctx, watched.watch, latest) })
@@ -518,5 +532,41 @@ func TestSuppliersSendTheNodesBehindTheirSystem(t *testing.T) {
 	watched.set(fleet.NodeStatus{Node: grace, Connected: true, Update: fleet.Outdated}, fleet.NodeStatus{Node: ada}, fleet.NodeStatus{Node: depot})
 	if len(peasant.recorded()) != 0 {
 		t.Errorf("a node that supplies nothing did %q", peasant.recorded())
+	}
+}
+
+func TestBuilderSignsWhatItSends(t *testing.T) {
+	w := &world{hosts: []nix.Host{"ada", "machado"}}
+	updater := New(ada, members, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
+	if err := updater.carryOut(t.Context(), kindPublish); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{string(systemOf("ada")) + " /key", string(systemOf("machado")) + " /key"}; !slices.Equal(w.signed, want) {
+		t.Errorf("signed %q, want %q", w.signed, want)
+	}
+
+	w = &world{hosts: []nix.Host{"ada", "machado"}, unsignable: true}
+	updater = New(ada, members, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
+	if err := updater.carryOut(t.Context(), kindPublish); err == nil || slices.ContainsFunc(w.recorded(), func(event string) bool { return strings.HasPrefix(event, "copy") }) {
+		t.Errorf("sent unsigned systems: %v, %q", err, w.recorded())
+	}
+}
+
+func TestNodesLearnOfASystemThatDidNotArrive(t *testing.T) {
+	w := &world{hosts: []nix.Host{"ada", "machado"}, broken: []string{"copy machado"}}
+	updater := New(ada, members, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
+	if err := updater.deliver(t.Context(), machado, systemOf("machado")); err == nil {
+		t.Error("deliver gave no error")
+	}
+	if want := `send machado {"kind":"undelivered","system":"` + string(systemOf("machado")) + `"}`; !slices.Contains(w.recorded(), want) {
+		t.Errorf("did not tell the node: %q", w.recorded())
+	}
+
+	peasant := &world{}
+	receiver := New(machado, members, "", "", nil, false, wire{world: peasant}, peasant, peasant, peasant, peasant)
+	receiver.Receive(grace, []byte(`{"kind":"undelivered","system":"`+string(systemOf("machado"))+`"}`))
+	receiver.Receive(ada, []byte(`{"kind":"undelivered","system":"`+string(systemOf("machado"))+`"}`))
+	if want := []string{string(systemOf("machado")) + " false"}; !slices.Equal(peasant.switched, want) {
+		t.Errorf("the node told %q, want %q", peasant.switched, want)
 	}
 }

@@ -248,12 +248,29 @@ in
         message = "services.ranka.flake is missing, and this machine is the builder.";
       }
       {
+        assertion = config.nix.settings.require-sigs or true;
+        message = "ranka needs nix.settings.require-sigs, since a node takes only systems that a builder of the fleet signed.";
+      }
+      {
+        assertion =
+          let
+            allowed = config.nix.settings.allowed-users or [ "*" ];
+          in
+          lib.elem "*" allowed || lib.elem "nobody" allowed;
+        message = "ranka needs nobody in nix.settings.allowed-users, since it receives systems through the Nix daemon as that user.";
+      }
+      {
         assertion = cfg.statusGroup == null || config.users.groups ? ${cfg.statusGroup};
         message = "services.ranka.statusGroup is not a group of this machine: ${toString cfg.statusGroup}.";
       }
     ];
 
     environment.systemPackages = [ cfg.package ];
+
+    # The builder signs with its node key, which Nix reads as one of its own.
+    nix.settings.extra-trusted-public-keys = map (
+      name: "ranka-${name}:${cfg.nodes.${name}.publicKey}"
+    ) builders;
     environment.etc."ranka/ranka.toml".source = configFile;
 
     networking.firewall.allowedTCPPorts = mkIf cfg.openFirewall [ port ];

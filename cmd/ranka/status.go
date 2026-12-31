@@ -83,7 +83,7 @@ func describeSystem(node fleet.NodeStatus) (string, color.Color) {
 	case node.Update == fleet.Outdated:
 		return "✗ outdated", tone.Tang
 	case node.Update == fleet.Failed:
-		return "✗ switch failed", tone.Cherry
+		return "✗ failed", tone.Cherry
 	default:
 		return "? unknown", tone.Squid
 	}
@@ -170,9 +170,9 @@ func summarizeSystems(status fleet.Status) string {
 	case updating > 0:
 		summary, color = "Updating now", tone.Malibu
 	case failed == 1:
-		summary, color = "1 node failed to switch", tone.Cherry
+		summary, color = "1 node failed to update", tone.Cherry
 	case failed > 1:
-		summary, color = fmt.Sprintf("%d nodes failed to switch", failed), tone.Cherry
+		summary, color = fmt.Sprintf("%d nodes failed to update", failed), tone.Cherry
 	case outdated == 1:
 		summary, color = "1 node is outdated", tone.Tang
 	case outdated > 1:

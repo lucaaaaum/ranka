@@ -39,8 +39,11 @@ var (
 // interface to Nix that is there on every NixOS host.
 type Service struct {
 	command       Command
-	daemonSocket  string
 	runningSystem string
+	// receiver is the program that serves what another machine sends, run as
+	// receiverUser, or as ranka's own user when that is empty.
+	receiver     []string
+	receiverUser string
 	// silence is how long a transfer may pass nothing before it is cut.
 	silence time.Duration
 	// pause is how long to wait before asking again whether a switch ended.
@@ -49,7 +52,7 @@ type Service struct {
 }
 
 func NewService(command Command) *Service {
-	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem, silence: transferSilence, pause: switchPause, gcRoots: gcRoots}
+	return &Service{command: command, runningSystem: runningSystem, receiver: []string{"nix-daemon", "--stdio"}, receiverUser: "nobody", silence: transferSilence, pause: switchPause, gcRoots: gcRoots}
 }
 
 func (s *Service) UpdateLock(ctx context.Context, flake nix.Flake, lockFile string) error {

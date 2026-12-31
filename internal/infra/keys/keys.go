@@ -3,10 +3,12 @@ package keys
 import (
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 const pemType = "PRIVATE KEY"
@@ -51,4 +53,21 @@ func Load(path string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("the private key in %s is not an Ed25519 one", path)
 	}
 	return private, nil
+}
+
+// WriteSigningKey writes the key as Nix reads a key to sign store paths with,
+// under name, so a builder signs with the key the fleet already declares, and
+// the nodes trust it as name:publicKey. It replaces the file at once, and only
+// its owner may read it.
+func WriteSigningKey(path, name string, key ed25519.PrivateKey) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	_, err = temporary.WriteString(name + ":" + base64.StdEncoding.EncodeToString(key))
+	if err := errors.Join(err, temporary.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
 }

@@ -19,6 +19,9 @@ const (
 	kindActivate kind = "activate"
 	// kindKeep tells a depot to keep the system of another host.
 	kindKeep kind = "keep"
+	// kindUndelivered tells a node that its system could not be added to its
+	// store.
+	kindUndelivered kind = "undelivered"
 )
 
 type message struct {
@@ -43,7 +46,7 @@ func parseMessage(content []byte) (message, error) {
 	switch parsed.Kind {
 	case kindUpdate, kindPublish:
 		return parsed, nil
-	case kindActivate:
+	case kindActivate, kindUndelivered:
 		_, err := nix.ParseStorePath(string(parsed.System))
 		return parsed, err
 	case kindKeep:
