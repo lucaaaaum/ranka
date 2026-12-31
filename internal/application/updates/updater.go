@@ -32,7 +32,6 @@ type Progress interface {
 type Updater struct {
 	self     fleet.Node
 	members  fleet.Fleet
-	flake    nix.Flake
 	lockFile string
 	source   nix.FlakeRepository
 	pushLock bool
@@ -47,14 +46,13 @@ type Updater struct {
 	received chan nix.StorePath
 }
 
-// New takes the flake the fleet is built from, the file that keeps its updated
-// lock, the flake's repository and whether to push the lock there, all of which
-// only the builder uses.
-func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, source nix.FlakeRepository, pushLock bool, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
+// New takes the file that keeps the flake's updated lock, the flake's
+// repository and whether to push the lock there, all of which only the builder
+// uses.
+func New(self fleet.Node, members fleet.Fleet, lockFile string, source nix.FlakeRepository, pushLock bool, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
 	return &Updater{
 		self:     self,
 		members:  members,
-		flake:    flake,
 		lockFile: lockFile,
 		source:   source,
 		pushLock: pushLock,
@@ -87,13 +85,9 @@ func (u *Updater) Run(ctx context.Context) {
 
 func (u *Updater) carryOut(ctx context.Context, order kind) error {
 	defer u.progress.Begin(fleet.Building)()
-	commit, err := u.source.Fetch(ctx)
+	flake, err := u.source.Fetch(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to fetch the flake's repository: %w", err)
-	}
-	flake, err := u.flake.At(commit)
-	if err != nil {
-		return err
 	}
 	log.Info("Fetched the flake", "order", order, "flake", flake)
 	build := u.buildUpdated
@@ -135,8 +129,11 @@ func (u *Updater) buildUpdated(ctx context.Context, flake nix.Flake) ([]systems.
 	return built, nil
 }
 
+// buildCommitted takes the lock of the last update while the repository lacks
+// it, as when it is not pushed, so a publication never takes the fleet back to
+// older inputs.
 func (u *Updater) buildCommitted(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
-	return systems.Build(ctx, u.flakes, flake, "")
+	return systems.Build(ctx, u.flakes, flake, u.lockFile)
 }
 
 // distribute leaves this machine for last, since switching may restart ranka

@@ -6,7 +6,7 @@
 - `application/`: use cases, which take the contracts they need as parameters. `application/systems` has `Build`, `application/nodes` has `Presence`, which keeps the node in touch with the fleet and knows who is connected and who is updated, through the reports nodes send each other, and `application/updates` has `Updater`, a node's part in an update, along with the messages nodes exchange.
 - `infra/`: concrete implementations, and everything that talks to the outside world. `infra/nix` has `Service`, which fulfills the three Nix contracts; `infra/network` keeps the connections between nodes; `infra/git` fetches the flake's repository and pushes the lock to it; `infra/control` is the Unix socket through which `ranka update`, `ranka publish`, `ranka status` and `ranka nodes` reach the machine's node, and the one, only to read, through which other programs follow the state; `infra/config` reads the TOML file; `infra/state` keeps on disk the systems of the last update; `infra/keys` creates and reads private keys.
 
-Only `infra/nix` runs Nix. Everything else goes through the contracts of `domain/nix`; when ranka needs something new from Nix, add it to a contract and to `Service`. Name the operation after what the domain wants (`BuildSystem`), never after a Nix command or flag.
+Only `infra/nix` runs Nix. Everything else goes through the contracts of `domain/nix`; when ranka needs something new from Nix, add it to a contract and to `Service`. Name the operation after what the domain wants (`BuildSystems`), never after a Nix command or flag.
 
 `Service` runs programs through a `Command` function, so its tests pass a fake and check the command lines. `NewCommand` gives the real one, tested with `sh`, never with `nix`.
 

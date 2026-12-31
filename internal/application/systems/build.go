@@ -27,14 +27,14 @@ func Build(ctx context.Context, flakes nix.FlakeService, flake nix.Flake, lockFi
 	if len(hosts) == 0 {
 		return nil, errors.New("the flake declares no nixosConfigurations")
 	}
+	log.Info("Building the systems...", "hosts", hosts)
+	paths, err := flakes.BuildSystems(ctx, flake, lockFile, hosts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build the systems: %w", err)
+	}
 	built := make([]System, 0, len(hosts))
-	for _, host := range hosts {
-		log.Info("Building the system...", "host", host)
-		path, err := flakes.BuildSystem(ctx, flake, lockFile, host)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build the system of %s: %w", host, err)
-		}
-		built = append(built, System{Host: host, Path: path})
+	for i, host := range hosts {
+		built = append(built, System{Host: host, Path: paths[i]})
 	}
 	return built, nil
 }

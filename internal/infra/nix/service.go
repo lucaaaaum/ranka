@@ -3,9 +3,10 @@ package nix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"strings"
 
 	"ranka/internal/domain/nix"
 )
@@ -65,20 +66,45 @@ func (s *Service) Hosts(ctx context.Context, flake nix.Flake, lockFile string) (
 	return hosts, nil
 }
 
+// withLock never lets Nix change the lock, so an input it misses is an error
+// rather than one taken at its latest version.
 func withLock(lockFile string, args ...string) []string {
-	if lockFile == "" {
+	args = append(args, "--no-update-lock-file")
+	if _, err := os.Stat(lockFile); lockFile == "" || errors.Is(err, fs.ErrNotExist) {
 		return args
 	}
-	return append(args, "--reference-lock-file", lockFile, "--no-write-lock-file")
+	return append(args, "--reference-lock-file", lockFile)
 }
 
-func (s *Service) BuildSystem(ctx context.Context, flake nix.Flake, lockFile string, host nix.Host) (nix.StorePath, error) {
-	system := fmt.Sprintf("%s#nixosConfigurations.%q.config.system.build.toplevel", flake, host)
-	output, err := s.nix(ctx, withLock(lockFile, "build", "--no-link", "--print-out-paths", system)...)
-	if err != nil {
-		return "", err
+func (s *Service) BuildSystems(ctx context.Context, flake nix.Flake, lockFile string, hosts []nix.Host) ([]nix.StorePath, error) {
+	args := []string{"build", "--no-link", "--json"}
+	for _, host := range hosts {
+		args = append(args, fmt.Sprintf("%s#nixosConfigurations.%q.config.system.build.toplevel", flake, host))
 	}
-	return nix.ParseStorePath(strings.TrimSpace(string(output)))
+	output, err := s.nix(ctx, withLock(lockFile, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	var built []struct {
+		Outputs struct {
+			Out string `json:"out"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal(output, &built); err != nil {
+		return nil, fmt.Errorf("failed to read what nix built: %w", err)
+	}
+	if len(built) != len(hosts) {
+		return nil, fmt.Errorf("nix built %d systems for %d hosts", len(built), len(hosts))
+	}
+	paths := make([]nix.StorePath, 0, len(built))
+	for _, system := range built {
+		path, err := nix.ParseStorePath(system.Outputs.Out)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 func (s *Service) Sign(ctx context.Context, path nix.StorePath, keyFile string) error {

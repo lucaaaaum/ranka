@@ -20,11 +20,15 @@ func (f fakeFlakes) Hosts(context.Context, nix.Flake, string) ([]nix.Host, error
 	return f.hosts, f.hostsErr
 }
 
-func (f fakeFlakes) BuildSystem(_ context.Context, _ nix.Flake, _ string, host nix.Host) (nix.StorePath, error) {
-	if host == f.broken {
-		return "", errors.New("broken")
+func (f fakeFlakes) BuildSystems(_ context.Context, _ nix.Flake, _ string, hosts []nix.Host) ([]nix.StorePath, error) {
+	var paths []nix.StorePath
+	for _, host := range hosts {
+		if host == f.broken {
+			return nil, errors.New("broken")
+		}
+		paths = append(paths, nix.StorePath("system-"+host))
 	}
-	return nix.StorePath("system-" + host), nil
+	return paths, nil
 }
 
 func TestBuild(t *testing.T) {

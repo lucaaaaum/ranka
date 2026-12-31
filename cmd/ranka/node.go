@@ -63,7 +63,7 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			}
 			source := git.NewFlakeRepository(command, cfg.Repository, filepath.Join(cfg.StateDir, "repository"))
 			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), source, cfg.PushLock, connections, flakes, store, system, presence)
+			updater := updates.New(cfg.Self, cfg.Fleet, filepath.Join(cfg.StateDir, "flake.lock"), source, cfg.PushLock, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()

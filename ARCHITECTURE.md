@@ -8,7 +8,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka version` prints the version set at build time (`-X main.version=…`, which the Nix package sets to `dev`, or to the version on release tags), and otherwise the module version Go records.
 
-`ranka build [flake]` builds the system of every host the flake declares, one at a time, on the local machine, and prints each host with its store path. It stops at the first that fails. It sends and activates nothing, and does not touch `flake.lock`.
+`ranka build [flake]` builds the system of every host the flake declares, all at once, on the local machine, and prints each host with its store path. It prints nothing when one fails. It sends and activates nothing, and does not touch `flake.lock`.
 
 `ranka keygen <file>` writes a new Ed25519 private key, readable only by its owner, and prints the public key the fleet declares. It never replaces a file.
 
@@ -73,9 +73,9 @@ A node's id is the SHA-256 of its public key.
 
 1. `ranka update` or `ranka publish` reaches the machine's node through a Unix socket (`internal/infra/control`), which only root can write to, and which `ranka status` and `ranka nodes` use too. Any node takes the order.
 2. The node passes it on to the builder through the network, or carries it out when it is the builder. Without a builder, or with it unreachable, the order fails. A builder already carrying one out drops it.
-3. The builder clones the flake's repository, and everything it builds comes from the commit it got, whatever Nix has in its cache. If that fails, the order does too. For an update, it then writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory.
-4. The builder builds every `nixosConfigurations.<host>`, with that lock for an update and with the committed one for a publication. If one fails, no node gets anything and the repository keeps its lock.
-5. For an update, the builder commits the lock to the repository and pushes it, if it changed. It never forces: when someone pushed during the build, the push is refused and the next update tries again. Failing to push is logged, and the update goes on.
+3. The builder clones the flake's repository and builds from that clone, at the commit it got (`git+file://…?rev=…&shallow=1`), whatever Nix has in its cache, so only Git needs to reach the repository. If that fails, the order does too. For an update, it then writes the flake's lock, with the latest version of every input, to `flake.lock` in the state directory.
+4. The builder builds every `nixosConfigurations.<host>` in a single `nix build`, so Nix shares the work among them. An update builds with the lock it just wrote. A publication builds with the committed lock, unless the state directory still holds the lock of the last update, which happens when that lock never reached the repository (`push_lock = false`, or a refused push): then it builds with that one, so a publication never takes the fleet back to older inputs. Nix may never change the lock while it builds, so a lock that misses an input of the flake is an error. If a build fails, no node gets anything and the repository keeps its lock.
+5. For an update, the builder commits the lock to the repository and pushes it, if it changed, and then removes it from the state directory. It never forces: when someone pushed during the build, the push is refused and the next update tries again. Failing to push is logged, and the update goes on.
 6. The builder sends each node its system, all at once, then tells it to switch. A node out of reach is left behind until the next update or publication, without stopping the others.
 7. Each node makes the system its profile and switches to it. It takes systems only from the builder. The builder switches last, since that may restart ranka.
 
@@ -91,7 +91,7 @@ The builder keeps the systems of the last update that built, one per host, in `s
 
 A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder alone. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
 
-The repository comes from the flake's reference: `github:machado/fleet` is fetched from and pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and a builder refuses to start with it. `internal/infra/git` fulfills the `FlakeRepository` contract with the Git CLI, which authenticates as root on the builder does.
+The repository comes from the flake's reference: `github:machado/fleet` is fetched from and pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and a builder refuses to start with it. With `repository` set, the builder fetches, builds and pushes there instead, a mirror for example. `internal/infra/git` fulfills the `FlakeRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
 ## Other programs
 

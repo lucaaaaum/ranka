@@ -2,7 +2,6 @@ package nix
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -22,11 +21,14 @@ type Repository struct {
 // FlakeRepository is where the fleet's flake comes from and where its updated
 // lock goes.
 type FlakeRepository interface {
-	// Fetch gets the repository as it is now, and tells its commit.
-	Fetch(ctx context.Context) (commit string, err error)
+	// Fetch gets the repository as it is now, and gives the flake at the commit
+	// it got, on this machine, so everything built from it comes from that
+	// commit and Nix needs no credentials of its own to reach the repository.
+	Fetch(ctx context.Context) (Flake, error)
 	// PushLock commits the lock on top of what Fetch got and pushes it, unless
 	// it is the one already there. It never overrides what others pushed in the
-	// meantime.
+	// meantime. Once the repository has the lock, it removes lockFile, so what
+	// is left there is always a lock the repository lacks.
 	PushLock(ctx context.Context, lockFile string) error
 }
 
@@ -58,27 +60,4 @@ func (f Flake) Repository() (Repository, bool) {
 		return Repository{}, false
 	}
 	return repository, true
-}
-
-// At pins a flake that has a Repository to one of its commits, so everything
-// built from it comes from the same one, whatever Nix has in its cache.
-func (f Flake) At(commit string) (Flake, error) {
-	if _, found := f.Repository(); !found {
-		return "", fmt.Errorf("%s is not in a Git repository ranka can fetch", f)
-	}
-	reference, err := url.Parse(string(f))
-	if err != nil {
-		return "", err
-	}
-	query := reference.Query()
-	if reference.Scheme == "github" {
-		parts := strings.SplitN(reference.Opaque, "/", 3)
-		reference.Opaque = parts[0] + "/" + parts[1] + "/" + commit
-		// Nix takes either a branch or a commit from GitHub, never both.
-		query.Del("ref")
-	} else {
-		query.Set("rev", commit)
-	}
-	reference.RawQuery = query.Encode()
-	return Flake(reference.String()), nil
 }
