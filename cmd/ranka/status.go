@@ -82,6 +82,8 @@ func describeSystem(node fleet.NodeStatus) (string, color.Color) {
 		return "✓ updated", tone.Guac
 	case node.Update == fleet.Outdated:
 		return "✗ outdated", tone.Tang
+	case node.Update == fleet.Failed:
+		return "✗ failed", tone.Cherry
 	default:
 		return "? unknown", tone.Squid
 	}
@@ -150,11 +152,13 @@ func summarizeConnections(status fleet.Status) string {
 
 // summarizeSystems puts first what asks for the most attention.
 func summarizeSystems(status fleet.Status) string {
-	updating, outdated, unknown := 0, 0, 0
+	updating, failed, outdated, unknown := 0, 0, 0, 0
 	for _, node := range status {
 		switch {
 		case node.Activity != fleet.Idle:
 			updating++
+		case node.Update == fleet.Failed:
+			failed++
 		case node.Update == fleet.Outdated:
 			outdated++
 		case node.Update == fleet.Unknown:
@@ -165,6 +169,10 @@ func summarizeSystems(status fleet.Status) string {
 	switch {
 	case updating > 0:
 		summary, color = "Updating now", tone.Malibu
+	case failed == 1:
+		summary, color = "1 node failed to update", tone.Cherry
+	case failed > 1:
+		summary, color = fmt.Sprintf("%d nodes failed to update", failed), tone.Cherry
 	case outdated == 1:
 		summary, color = "1 node is outdated", tone.Tang
 	case outdated > 1:

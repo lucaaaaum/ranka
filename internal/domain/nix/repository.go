@@ -18,13 +18,18 @@ type Repository struct {
 	Dir string
 }
 
-// LockRepository keeps the flake's lock in its repository.
-type LockRepository interface {
-	// Prepare gets the repository as it is now, so Publish never overrides
-	// what others push in the meantime.
-	Prepare(ctx context.Context) error
-	// Publish commits and pushes the lock, unless it is the one already there.
-	Publish(ctx context.Context, lockFile string) error
+// FlakeRepository is where the fleet's flake comes from and where its updated
+// lock goes.
+type FlakeRepository interface {
+	// Fetch gets the repository as it is now, and gives the flake at the commit
+	// it got, on this machine, so everything built from it comes from that
+	// commit and Nix needs no credentials of its own to reach the repository.
+	Fetch(ctx context.Context) (Flake, error)
+	// PushLock commits the lock on top of what Fetch got and pushes it, unless
+	// it is the one already there. It never overrides what others pushed in the
+	// meantime. Once the repository has the lock, it removes lockFile, so what
+	// is left there is always a lock the repository lacks.
+	PushLock(ctx context.Context, lockFile string) error
 }
 
 // Repository finds none for a flake that is not in a Git repository, or that

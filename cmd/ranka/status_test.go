@@ -125,6 +125,7 @@ func TestSummaries(t *testing.T) {
 	old := fleet.NodeStatus{Connected: true, Update: fleet.Outdated}
 	unknown := fleet.NodeStatus{Connected: true, Update: fleet.Unknown}
 	busy := fleet.NodeStatus{Connected: true, Update: fleet.Outdated, Activity: fleet.Receiving}
+	failed := fleet.NodeStatus{Connected: true, Update: fleet.Failed}
 	tests := []struct {
 		status      fleet.Status
 		connections string
@@ -136,6 +137,8 @@ func TestSummaries(t *testing.T) {
 		{fleet.Status{up, old, off, off}, "Connected to 1 other node, 2 disconnected", "1 node is outdated"},
 		{fleet.Status{old, old, unknown, off}, "Connected to 2 other nodes, 1 disconnected", "2 nodes are outdated"},
 		{fleet.Status{old, busy}, "Connected to all nodes", "Updating now"},
+		{fleet.Status{old, failed}, "Connected to all nodes", "1 node failed to update"},
+		{fleet.Status{failed, failed}, "Connected to all nodes", "2 nodes failed to update"},
 		{fleet.Status{unknown, unknown}, "Connected to all nodes", "Nobody knows which nodes are updated until the next update"},
 		{fleet.Status{up, unknown}, "Connected to all nodes", "Some nodes have not told which system they run"},
 	}
@@ -146,6 +149,12 @@ func TestSummaries(t *testing.T) {
 		if got := plain(t, summarizeSystems(test.status)); got != test.systems {
 			t.Errorf("the systems of %v are %q, want %q", test.status, got, test.systems)
 		}
+	}
+}
+
+func TestDescribeAFailedSwitch(t *testing.T) {
+	if got, _ := describeSystem(fleet.NodeStatus{Update: fleet.Failed}); got != "✗ failed" {
+		t.Errorf("a failed switch is described as %q", got)
 	}
 }
 

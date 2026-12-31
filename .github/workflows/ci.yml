@@ -12,7 +12,7 @@ jobs:
     if: github.base_ref == 'main' || startsWith(github.base_ref, 'support/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check that the branch releases a version greater than the last one of its line
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -27,7 +27,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - id: diff
@@ -53,9 +53,9 @@ jobs:
     # The condition sits on the steps: a matrix job skipped as a whole reports
     # its name unexpanded, which never matches the required check.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
         if: needs.changes.outputs.code == 'true'
       - name: Build
         if: needs.changes.outputs.code == 'true'
@@ -70,18 +70,29 @@ jobs:
         check: [nixos-module, update]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The test boots virtual machines, which need KVM.
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       - name: Run the nodes in virtual machines
         run: nix build .#checks.x86_64-linux.${{ matrix.check }} --print-build-logs
+
+  lint:
+    name: Lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
+      - name: Lint
+        run: nix develop .#lint --command .github/scripts/lint.sh
 
   test:
     name: Test
@@ -89,8 +100,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
       # Every pull request keeps the coverage at the minimum, so a release
       # never has to make up for what the work before it left untested.
       - name: Test

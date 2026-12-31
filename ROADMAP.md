@@ -7,6 +7,9 @@
 - [x] Release branches (`release/vX.Y.Z`, `hotfix/vX.Y.Z`) into `main`, the branch name being the version.
 - [x] Nix flake with the Go dev shell and the `ranka` package (static binary).
 - [x] CI on every PR: `nix build` on `x86_64-linux` and `aarch64-linux`, and the tests.
+- [x] Lint on every PR: gofmt, go vet, golangci-lint and nixfmt.
+- [x] Actions pinned to commits.
+- [ ] Decide: how to keep the pinned actions up to date, since `main` only takes release branches and Dependabot opens its pull requests against one fixed branch.
 - [x] Release rules check on PRs into `main` and `support/vN`.
 - [x] Release workflow: version tag and binaries on merge.
 
@@ -41,6 +44,8 @@
 - [ ] King: decides to update and to roll back.
 - [x] Builder: takes the order, builds every system and sends each node its own.
 - [x] Peasant: passive, only receives updates.
+- [x] Depot: keeps the system of every node, and sends it to a node that comes back while the builder is off.
+- [x] Several depots, in the order the fleet declares them.
 - [ ] Roles are capabilities declared per node, so one machine can be both king and builder.
 - [ ] A fleet can have several kings, and any of them can run `ranka update` at any time.
 - [ ] Decide: what `ranka update` does on a node that is not a king (refuse, or pass the request on to a king).
@@ -73,6 +78,7 @@
 ## Update
 
 - [x] `ranka update`: orders an update from the machine's node, which passes it on to the builder.
+- [x] `ranka publish`: sends the fleet the flake as it is in its repository, without updating the lock.
 - [x] Setting: when the module's systemd timer updates the fleet, daily by default.
 
 ### Talking stick
@@ -96,11 +102,17 @@
 
 ### Build
 
+- [x] The builder fetches the flake's repository before every update and publication.
 - [x] The builder updates the lock, one per update.
 - [x] The builder commits and pushes the updated lock to the flake's repository.
-- [x] Setting: not pushing the lock, or pushing it to another URL.
+- [x] Setting: not pushing the lock.
+- [x] Setting: another URL for the flake's repository.
 - [ ] Setting: the author and the message of the lock's commit.
 - [x] The builder builds every `nixosConfigurations.<host>`.
+- [x] The builder builds from its clone of the repository, so only Git needs to reach it.
+- [x] The builder builds every system in a single `nix build`.
+- [x] A publication uses the lock of the last update while the repository lacks it.
+- [x] Nix never changes the lock during a build: a lock that misses an input is an error.
 - [ ] Decide: several builders, one per architecture or in parallel.
 - [ ] Decide: how ranka picks the builder (scores from the time real builds took, plus the hardware and architectures each node announces).
 
@@ -110,6 +122,9 @@
 - [x] Each node activates the system it got (`nix-env -p /nix/var/nix/profiles/system --set` and `switch-to-configuration switch`).
 - [ ] Each node checks the round before it activates, then records it.
 - [ ] Whoever ordered the update learns how it went on every node.
+- [x] `ranka status` tells a node whose update failed (not received, or not switched) from one that was left behind.
+- [x] A transfer that goes silent for five minutes is cut, so a node that hangs never holds the update up.
+- [x] A switch waits for one that a previous ranka started to end.
 - [x] The fleet's flake keeps ordinary `nixosConfigurations`, so `nixos-rebuild --target-host` still updates a host by hand when ranka cannot.
 
 ### Catching up
@@ -118,11 +133,15 @@
 - [ ] A node that is behind asks any node for the signed order of the latest round, and applies only that one when it missed several.
 - [ ] The system comes from the builder or from any node that already has the path in its store.
 - [ ] Catching up is not a new round, so it needs no talking stick.
+- [x] The builder, or else the first depot connected, sends a node that is behind the system of the last update.
+- [x] Suppliers keep every system they hold as a garbage collector root.
+- [ ] Remove the roots of hosts the flake no longer declares.
 
 ## Security
 
 - [x] A key pair per node, always required.
 - [x] Connections between nodes encrypted, and accepted only from the keys the fleet declares.
 - [ ] Every order is signed by a king, and a node acts on it only when the signature belongs to a king of the fleet.
-- [ ] The builder signs what it builds (`nix store sign`), and every node lists the builders' keys in `trusted-public-keys`.
+- [x] Nodes receive systems as untrusted clients of their store (`require-sigs`), so a supplier hands over only what a builder signed.
+- [x] The builder signs what it builds (`nix store sign`) with its node key, and every node lists the builders' keys in `trusted-public-keys`.
 - [ ] Secrets through sops-nix, decrypted only on the node that uses them.

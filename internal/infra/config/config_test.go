@@ -36,13 +36,13 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.Self.Name != "ada" || len(defaults.Fleet) != 2 || defaults.KeyFile != "/run/key" || defaults.Listen != DefaultListen || defaults.HeartbeatInterval != DefaultHeartbeatInterval || defaults.StateDir != DefaultStateDir || defaults.Socket != DefaultSocket || defaults.StatusSocket != DefaultStatusSocket || defaults.StatusGroup != "" {
+	if defaults.Self.Name != "ada" || len(defaults.Fleet) != 2 || defaults.KeyFile != "/run/key" || defaults.Listen != DefaultListen || defaults.HeartbeatInterval != DefaultHeartbeatInterval || defaults.StateDir != DefaultStateDir || defaults.Socket != DefaultSocket || defaults.StatusSocket != DefaultStatusSocket || defaults.StatusGroup != "" || !defaults.PushLock {
 		t.Errorf("Load = %+v", defaults)
 	}
 
-	changed, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\nlisten = \"127.0.0.1:1\"\nheartbeat_interval = \"5s\"\nflake = \"/fleet\"\nstate_dir = \"/state\"\nsocket = \"/socket\"\nstatus_socket = \"/status\"\nstatus_group = \"wheel\"\n"+nodes+"roles = [\"builder\"]\n"))
+	changed, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\nlisten = \"127.0.0.1:1\"\nheartbeat_interval = \"5s\"\nflake = \"git+file:///fleet\"\npush_lock = false\nstate_dir = \"/state\"\nsocket = \"/socket\"\nstatus_socket = \"/status\"\nstatus_group = \"wheel\"\n"+nodes+"roles = [\"builder\"]\n"))
 	builder, _ := changed.Fleet.Builder()
-	if err != nil || changed.Flake != "/fleet" || changed.StateDir != "/state" || changed.Socket != "/socket" || changed.StatusSocket != "/status" || changed.StatusGroup != "wheel" || builder.Name != "machado" || changed.Listen != "127.0.0.1:1" || changed.HeartbeatInterval != 5*time.Second {
+	if err != nil || changed.Flake != "git+file:///fleet" || changed.PushLock || changed.StateDir != "/state" || changed.Socket != "/socket" || changed.StatusSocket != "/status" || changed.StatusGroup != "wheel" || builder.Name != "machado" || changed.Listen != "127.0.0.1:1" || changed.HeartbeatInterval != 5*time.Second {
 		t.Errorf("Load = %+v, %v", changed, err)
 	}
 }
@@ -74,6 +74,7 @@ roles = ["emperor"]
 		"missing file":      filepath.Join(t.TempDir(), "missing"),
 		"node not in list":  write(t, "node = \"capitu\"\nkey_file = \"/run/key\"\n"+nodes),
 		"no flake to build": write(t, "node = \"machado\"\nkey_file = \"/run/key\"\n"+nodes+"roles = [\"builder\"]\n"),
+		"no repository":     write(t, "node = \"machado\"\nkey_file = \"/run/key\"\nflake = \"/fleet\"\n"+nodes+"roles = [\"builder\"]\n"),
 		"repeated nodes":    write(t, "node = \"ada\"\nkey_file = \"/run/key\"\n"+nodes+nodes),
 	} {
 		if _, err := Load(path); err == nil {
@@ -82,18 +83,17 @@ roles = ["emperor"]
 	}
 }
 
-func TestLockRepository(t *testing.T) {
+func TestRepository(t *testing.T) {
 	const github = "flake = \"github:machado/fleet/main\"\n"
 	for settings, want := range map[string]nix.Repository{
-		"":                             {},
-		"flake = \"/fleet\"\n":         {},
-		github:                         {URL: "git@github.com:machado/fleet.git", Branch: "main"},
-		github + "push_lock = false\n": {},
+		"":                     {},
+		"flake = \"/fleet\"\n": {},
+		github:                 {URL: "git@github.com:machado/fleet.git", Branch: "main"},
 		github + "repository = \"ssh://machado\"\n": {URL: "ssh://machado", Branch: "main"},
 	} {
 		got, err := Load(write(t, "node = \"ada\"\nkey_file = \"/run/key\"\n"+settings+nodes))
-		if err != nil || got.LockRepository != want {
-			t.Errorf("with %q, the lock goes to %+v, %v, want %+v", settings, got.LockRepository, err, want)
+		if err != nil || got.Repository != want {
+			t.Errorf("with %q, the repository is %+v, %v, want %+v", settings, got.Repository, err, want)
 		}
 	}
 }

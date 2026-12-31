@@ -12,28 +12,10 @@ import (
 	"time"
 )
 
-// echoDaemon answers whatever it hears, in place of the Nix daemon.
-func echoDaemon(t *testing.T) string {
-	t.Helper()
-	socket := filepath.Join(t.TempDir(), "daemon")
-	server, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { server.Close() })
-	go func() {
-		for {
-			conn, err := server.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				io.Copy(conn, conn)
-			}()
-		}
-	}()
-	return socket
+// echoing makes the service answer whatever it hears, in place of the Nix
+// daemon.
+func echoing(service *Service) {
+	service.receiver, service.receiverUser = []string{"cat"}, ""
 }
 
 // talkingNix says something to the store it is told to copy to, and gives
@@ -65,7 +47,7 @@ func talkingNix(heard *string, line *string) Command {
 
 func TestSendReachesTheOtherDaemon(t *testing.T) {
 	receiver := NewService(nil)
-	receiver.daemonSocket = echoDaemon(t)
+	echoing(receiver)
 	received := make(chan error, 1)
 	open := func(ctx context.Context) (io.ReadWriteCloser, error) {
 		near, far := net.Pipe()
@@ -81,7 +63,7 @@ func TestSendReachesTheOtherDaemon(t *testing.T) {
 	if heard != "casmurro" {
 		t.Errorf("heard %q from the other daemon", heard)
 	}
-	if !strings.Contains(line, "copy --no-check-sigs --to unix://") || !strings.HasSuffix(line, string(system)) {
+	if !strings.Contains(line, "copy --to unix://") || !strings.HasSuffix(line, string(system)) {
 		t.Errorf("ran nix %q", line)
 	}
 	select {
@@ -114,7 +96,7 @@ func TestSendFails(t *testing.T) {
 
 func TestReceiveEnds(t *testing.T) {
 	service := NewService(nil)
-	service.daemonSocket = filepath.Join(t.TempDir(), "missing")
+	service.receiver = []string{filepath.Join(t.TempDir(), "missing")}
 	near, far := net.Pipe()
 	if err := service.Receive(t.Context(), far); err == nil {
 		t.Error("Receive gave no error without a daemon")
@@ -123,7 +105,7 @@ func TestReceiveEnds(t *testing.T) {
 		t.Error("Receive left the stream open")
 	}
 
-	service.daemonSocket = echoDaemon(t)
+	echoing(service)
 	_, far = net.Pipe()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -133,5 +115,39 @@ func TestReceiveEnds(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Error("Receive went on after its context")
+	}
+}
+
+func TestReceiveCutsASilentTransfer(t *testing.T) {
+	service := NewService(nil)
+	echoing(service)
+	service.silence = 50 * time.Millisecond
+	near, far := net.Pipe()
+	defer near.Close()
+	done := make(chan error, 1)
+	go func() { done <- service.Receive(t.Context(), far) }()
+	if _, err := near.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := near.Read(make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("Receive went on through the silence")
+	}
+}
+
+func TestReceiveAsAnotherUser(t *testing.T) {
+	if credential, err := credentialOf("root"); err != nil || credential.Uid != 0 || credential.Gid != 0 {
+		t.Errorf("credentialOf(root) = %+v, %v", credential, err)
+	}
+	service := NewService(nil)
+	service.receiverUser = "nobody-ranka-knows"
+	near, far := net.Pipe()
+	defer near.Close()
+	if err := service.Receive(t.Context(), far); err == nil {
+		t.Error("Receive gave no error as a user that does not exist")
 	}
 }

@@ -30,7 +30,9 @@ func serve(t *testing.T, path string, update func() error) {
 	}
 	var serving sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
-	serving.Go(func() { Serve(ctx, server, update, func() fleet.Status { return known }) })
+	serving.Go(func() {
+		Serve(ctx, server, update, func() error { return errors.New("published") }, func() fleet.Status { return known })
+	})
 	t.Cleanup(func() { cancel(); serving.Wait() })
 }
 
@@ -51,6 +53,9 @@ func TestRequestUpdate(t *testing.T) {
 	}
 	if err := RequestUpdate(t.Context(), path); err == nil || err.Error() != "busy" {
 		t.Errorf("RequestUpdate = %v, want the node's reason", err)
+	}
+	if err := RequestPublish(t.Context(), path); err == nil || err.Error() != "published" {
+		t.Errorf("RequestPublish = %v, want what publishing gave", err)
 	}
 }
 
@@ -153,7 +158,7 @@ func TestServeStopsWithItsSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.Close()
-	Serve(t.Context(), server, nil, nil)
+	Serve(t.Context(), server, nil, nil, nil)
 }
 
 func TestListen(t *testing.T) {

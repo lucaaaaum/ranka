@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	orderUpdate = "update"
-	orderStatus = "status"
-	accepted    = "accepted"
+	orderUpdate  = "update"
+	orderPublish = "publish"
+	orderStatus  = "status"
+	accepted     = "accepted"
 	// answerTimeout bounds an exchange, which never waits for the update.
 	answerTimeout = 10 * time.Second
 	retryDelay    = 100 * time.Millisecond
@@ -69,9 +70,9 @@ func removeStale(path string) error {
 }
 
 // Serve answers this machine's orders until ctx ends, and closes server.
-func Serve(ctx context.Context, server net.Listener, update func() error, status func() fleet.Status) {
+func Serve(ctx context.Context, server net.Listener, update, publish func() error, status func() fleet.Status) {
 	accept(ctx, server, func(conn net.Conn) {
-		if err := answer(conn, update, status); err != nil {
+		if err := answer(conn, update, publish, status); err != nil {
 			log.Warn("Failed to answer an order", "err", err)
 		}
 	})
@@ -97,7 +98,7 @@ func accept(ctx context.Context, server net.Listener, handle func(net.Conn)) {
 	}
 }
 
-func answer(conn net.Conn, update func() error, status func() fleet.Status) error {
+func answer(conn net.Conn, update, publish func() error, status func() fleet.Status) error {
 	defer conn.Close()
 	order, err := readLine(conn)
 	if err != nil {
@@ -105,11 +106,9 @@ func answer(conn net.Conn, update func() error, status func() fleet.Status) erro
 	}
 	switch order {
 	case orderUpdate:
-		reply := accepted
-		if err := update(); err != nil {
-			reply = err.Error()
-		}
-		_, err = fmt.Fprintln(conn, reply)
+		err = reply(conn, update())
+	case orderPublish:
+		err = reply(conn, publish())
 	case orderStatus:
 		err = json.NewEncoder(conn).Encode(status())
 	default:
@@ -126,14 +125,27 @@ func readLine(conn net.Conn) (string, error) {
 	return strings.TrimSuffix(line, "\n"), err
 }
 
+func reply(conn net.Conn, refusal error) error {
+	answer := accepted
+	if refusal != nil {
+		answer = refusal.Error()
+	}
+	_, err := fmt.Fprintln(conn, answer)
+	return err
+}
+
 // RequestUpdate orders an update from the node that listens on path, and
 // waits for it to accept the order, not for the update.
 func RequestUpdate(ctx context.Context, path string) error {
+	return request(ctx, path, orderUpdate)
+}
+
+func request(ctx context.Context, path, order string) error {
 	conn, err := dialPatiently(ctx, path)
 	if err != nil {
 		return unreachable(err)
 	}
-	reply, err := exchange(conn, orderUpdate)
+	reply, err := exchange(conn, order)
 	if err != nil {
 		return err
 	}
@@ -179,6 +191,12 @@ func exchange(conn net.Conn, order string) (string, error) {
 		return "", fmt.Errorf("the node did not answer: %w", err)
 	}
 	return reply, nil
+}
+
+// RequestPublish orders the node that listens on path to publish the flake,
+// and waits for it to accept the order, not for the fleet to have it.
+func RequestPublish(ctx context.Context, path string) error {
+	return request(ctx, path, orderPublish)
 }
 
 // RequestStatus asks the node that listens on path how it sees the fleet. It

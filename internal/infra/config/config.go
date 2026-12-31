@@ -32,11 +32,13 @@ type Config struct {
 	// Flake is what the builder builds the fleet from, and empty on the others
 	// when they do not know it.
 	Flake nix.Flake
-	// LockRepository is where the builder pushes the updated lock, and has no
-	// URL when it must not, or can't.
-	LockRepository nix.Repository
-	StateDir       string
-	Socket         string
+	// Repository is where the builder fetches the flake and pushes its updated
+	// lock.
+	Repository nix.Repository
+	// PushLock is whether the builder pushes the updated lock there.
+	PushLock bool
+	StateDir string
+	Socket   string
 	// StatusSocket is where other programs follow the state of the fleet, and
 	// StatusGroup who may, besides root.
 	StatusSocket string
@@ -102,12 +104,18 @@ func Load(path string) (Config, error) {
 		errs = append(errs, fmt.Errorf("node %q is not in nodes", content.Node))
 	}
 	var flake nix.Flake
+	var repository nix.Repository
 	if content.Flake != "" {
 		if flake, err = nix.ParseFlake(content.Flake); err != nil {
 			errs = append(errs, err)
+		} else if repository, found = flake.Repository(); !found && slices.Contains(self.Roles, fleet.Builder) {
+			errs = append(errs, fmt.Errorf("flake %q is not on a branch of a Git repository, such as github:owner/repo or git+ssh://host/repo", flake))
 		}
 	} else if slices.Contains(self.Roles, fleet.Builder) {
 		errs = append(errs, errors.New("flake is missing, and this node is the builder"))
+	}
+	if content.Repository != "" {
+		repository.URL = content.Repository
 	}
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration in %s:\n%w", path, err)
@@ -119,7 +127,8 @@ func Load(path string) (Config, error) {
 		Listen:            content.Listen,
 		HeartbeatInterval: content.HeartbeatInterval,
 		Flake:             flake,
-		LockRepository:    lockRepository(content, flake),
+		Repository:        repository,
+		PushLock:          content.PushLock,
 		StateDir:          content.StateDir,
 		Socket:            content.Socket,
 		StatusSocket:      content.StatusSocket,
@@ -141,15 +150,4 @@ func parseNode(entry nodeEntry) (fleet.Node, error) {
 		return fleet.Node{}, fmt.Errorf("node %q: %w", entry.Name, err)
 	}
 	return fleet.Node{Name: name, Address: entry.Address, PublicKey: key, Roles: roles}, nil
-}
-
-func lockRepository(content file, flake nix.Flake) nix.Repository {
-	if !content.PushLock {
-		return nix.Repository{}
-	}
-	repository, _ := flake.Repository()
-	if content.Repository != "" {
-		repository.URL = content.Repository
-	}
-	return repository
 }

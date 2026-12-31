@@ -23,6 +23,7 @@
           gopls
           gotools
           go-tools
+          golangci-lint
           nixfmt
         ];
       in
@@ -42,6 +43,14 @@
           # Only what `go test` needs, so CI doesn't build or fetch the rest.
           ci = pkgs.mkShell {
             buildInputs = [ pkgs.go_1_27 ];
+          };
+          # What .github/scripts/lint.sh runs, and nothing else.
+          lint = pkgs.mkShell {
+            buildInputs = with pkgs; [
+              go_1_27
+              golangci-lint
+              nixfmt
+            ];
           };
         };
       }

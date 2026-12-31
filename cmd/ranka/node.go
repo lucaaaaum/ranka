@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"charm.land/log/v2"
@@ -14,6 +15,7 @@ import (
 
 	"ranka/internal/application/nodes"
 	"ranka/internal/application/updates"
+	"ranka/internal/domain/fleet"
 	"ranka/internal/domain/nix"
 	"ranka/internal/infra/config"
 	"ranka/internal/infra/control"
@@ -61,19 +63,23 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			if err != nil {
 				return errors.Join(err, orders.Close(), server.Close())
 			}
-			var locks nix.LockRepository
-			if cfg.LockRepository.URL != "" {
-				locks = git.NewLockRepository(command, cfg.LockRepository, filepath.Join(cfg.StateDir, "repository"))
-			}
+			source := git.NewFlakeRepository(command, cfg.Repository, filepath.Join(cfg.StateDir, "repository"))
 			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
-			updater := updates.New(cfg.Self, cfg.Fleet, cfg.Flake, filepath.Join(cfg.StateDir, "flake.lock"), locks, connections, flakes, store, system, presence)
+			signingKey := filepath.Join(cfg.StateDir, "signing.key")
+			if slices.Contains(cfg.Self.Roles, fleet.Builder) {
+				if err := keys.WriteSigningKey(signingKey, cfg.Self.SigningKeyName(), key); err != nil {
+					return errors.Join(err, readers.Close(), orders.Close(), server.Close())
+				}
+			}
+			updater := updates.New(cfg.Self, cfg.Fleet, filepath.Join(cfg.StateDir, "flake.lock"), signingKey, source, cfg.PushLock, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			tasks.Go(func() { updater.Run(ctx) })
-			tasks.Go(func() { control.Serve(ctx, orders, updater.Order, presence.Status) })
+			tasks.Go(func() { updater.CatchUp(ctx, presence.Watch, presence.Latest) })
+			tasks.Go(func() { control.Serve(ctx, orders, updater.Update, updater.Publish, presence.Status) })
 			tasks.Go(func() { control.ServeState(ctx, readers, presence.Watch) })
 			log.Info("Started the node", "node", cfg.Self.Name, "addr", server.Addr())
 			if err := presence.Run(ctx, connections, updater.Receive, updater.Serve); err != nil {

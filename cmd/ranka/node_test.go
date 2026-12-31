@@ -25,7 +25,7 @@ func writeConfig(t *testing.T, keyFile, publicKey, listen string) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ranka.toml")
-	content := fmt.Sprintf("node = \"ada\"\nflake = \"/fleet\"\nstate_dir = %q\nsocket = %q\nstatus_socket = %q\nkey_file = %q\nlisten = %q\n[[nodes]]\nname = \"ada\"\naddress = \"127.0.0.1:1\"\npublic_key = %q\nroles = [\"builder\"]\n", filepath.Join(dir, "state"), filepath.Join(dir, "socket"), filepath.Join(dir, "status"), keyFile, listen, publicKey)
+	content := fmt.Sprintf("node = \"ada\"\nflake = \"git+file:///fleet\"\nstate_dir = %q\nsocket = %q\nstatus_socket = %q\nkey_file = %q\nlisten = %q\n[[nodes]]\nname = \"ada\"\naddress = \"127.0.0.1:1\"\npublic_key = %q\nroles = [\"builder\"]\n", filepath.Join(dir, "state"), filepath.Join(dir, "socket"), filepath.Join(dir, "status"), keyFile, listen, publicKey)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}

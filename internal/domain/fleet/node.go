@@ -27,6 +27,12 @@ func (n Node) Id() NodeId {
 	return IdOf(n.PublicKey)
 }
 
+// SigningKeyName is the name under which Nix knows the node's key, when the
+// node signs what it builds.
+func (n Node) SigningKeyName() string {
+	return "ranka-" + string(n.Name)
+}
+
 func IdOf(key ed25519.PublicKey) NodeId {
 	hash := sha256.Sum256(key)
 	return NodeId(hex.EncodeToString(hash[:]))

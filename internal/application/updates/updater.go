@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -24,6 +25,8 @@ type Progress interface {
 	Begin(activity fleet.Activity) (end func())
 	// Built is told of the systems the builder is about to send.
 	Built(systems fleet.Systems)
+	// Switched is told how a switch of this machine ended.
+	Switched(system nix.StorePath, err error)
 }
 
 // Updater is a node's part in the fleet's updates: it passes orders on to the
@@ -32,37 +35,40 @@ type Progress interface {
 type Updater struct {
 	self     fleet.Node
 	members  fleet.Fleet
-	flake    nix.Flake
 	lockFile string
-	locks    nix.LockRepository
-	network  fleet.Network
-	flakes   nix.FlakeService
-	store    nix.StoreService
-	system   nix.SystemService
-	progress Progress
+	// signingKey is the file with the key the builder signs systems with.
+	signingKey string
+	source     nix.FlakeRepository
+	pushLock   bool
+	network    fleet.Network
+	flakes     nix.FlakeService
+	store      nix.StoreService
+	system     nix.SystemService
+	progress   Progress
 
 	updating atomic.Bool
-	orders   chan struct{}
+	orders   chan kind
 	received chan nix.StorePath
 }
 
-// New takes the flake the fleet is built from and the file that keeps its
-// updated lock, both of which only the builder uses, and the repository that
-// receives the lock, or nil to keep it only on this machine.
-func New(self fleet.Node, members fleet.Fleet, flake nix.Flake, lockFile string, locks nix.LockRepository, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
+// New takes the file that keeps the flake's updated lock, the file with the key
+// to sign systems with, the flake's repository and whether to push the lock
+// there, all of which only the builder uses.
+func New(self fleet.Node, members fleet.Fleet, lockFile, signingKey string, source nix.FlakeRepository, pushLock bool, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
 	return &Updater{
-		self:     self,
-		members:  members,
-		flake:    flake,
-		lockFile: lockFile,
-		locks:    locks,
-		network:  network,
-		flakes:   flakes,
-		store:    store,
-		system:   system,
-		progress: progress,
-		orders:   make(chan struct{}, 1),
-		received: make(chan nix.StorePath, 1),
+		self:       self,
+		members:    members,
+		lockFile:   lockFile,
+		signingKey: signingKey,
+		source:     source,
+		pushLock:   pushLock,
+		network:    network,
+		flakes:     flakes,
+		store:      store,
+		system:     system,
+		progress:   progress,
+		orders:     make(chan kind, 1),
+		received:   make(chan nix.StorePath, 1),
 	}
 }
 
@@ -72,9 +78,9 @@ func (u *Updater) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-u.orders:
-			if err := u.update(ctx); err != nil {
-				log.Error("The update failed", "err", err)
+		case order := <-u.orders:
+			if err := u.carryOut(ctx, order); err != nil {
+				log.Error("The order failed", "order", order, "err", err)
 			}
 			u.updating.Store(false)
 		case system := <-u.received:
@@ -83,44 +89,81 @@ func (u *Updater) Run(ctx context.Context) {
 	}
 }
 
-func (u *Updater) update(ctx context.Context) error {
+func (u *Updater) carryOut(ctx context.Context, order kind) error {
 	defer u.progress.Begin(fleet.Building)()
-	log.Info("Updating the fleet...", "flake", u.flake)
-	publish := u.prepareToPublish(ctx)
-	if err := u.flakes.UpdateLock(ctx, u.flake, u.lockFile); err != nil {
-		return fmt.Errorf("failed to update the lock: %w", err)
+	flake, err := u.source.Fetch(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to fetch the flake's repository: %w", err)
 	}
-	built, err := systems.Build(ctx, u.flakes, u.flake, u.lockFile)
+	log.Info("Fetched the flake", "order", order, "flake", flake)
+	build := u.buildUpdated
+	if order == kindPublish {
+		build = u.buildCommitted
+	}
+	built, err := build(ctx, flake)
 	if err != nil {
 		return err
 	}
-	publish()
+	if err := u.sign(ctx, built); err != nil {
+		return err
+	}
 	paths := fleet.Systems{}
 	for _, system := range built {
 		paths[system.Host] = system.Path
 	}
 	u.progress.Built(paths)
+	u.keepAll(paths)
 	u.distribute(ctx, paths)
 	return nil
 }
 
-// prepareToPublish gives what publishes the lock once every system is built,
-// so one that breaks a build never reaches the repository. Failing to publish
-// does not hold the fleet back.
-func (u *Updater) prepareToPublish(ctx context.Context) func() {
-	if u.locks == nil {
-		return func() {}
+// buildUpdated pushes the lock only once every system is built, so one that
+// breaks a build never reaches the repository. Failing to push does not hold
+// the fleet back.
+func (u *Updater) buildUpdated(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
+	if err := u.flakes.UpdateLock(ctx, flake, u.lockFile); err != nil {
+		return nil, fmt.Errorf("failed to update the lock: %w", err)
 	}
-	if err := u.locks.Prepare(ctx); err != nil {
-		log.Error("Failed to get the flake's repository, so its lock will not be updated", "err", err)
-		return func() {}
+	built, err := systems.Build(ctx, u.flakes, flake, u.lockFile)
+	if err != nil {
+		return nil, err
 	}
-	return func() {
-		if err := u.locks.Publish(ctx, u.lockFile); err != nil {
-			log.Error("Failed to push the lock to the flake's repository", "err", err)
-			return
-		}
+	if !u.pushLock {
+		return built, nil
+	}
+	if err := u.source.PushLock(ctx, u.lockFile); err != nil {
+		log.Error("Failed to push the lock to the flake's repository", "err", err)
+	} else {
 		log.Info("The flake's repository has the updated lock")
+	}
+	return built, nil
+}
+
+// buildCommitted takes the lock of the last update while the repository lacks
+// it, as when it is not pushed, so a publication never takes the fleet back to
+// older inputs.
+func (u *Updater) buildCommitted(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
+	return systems.Build(ctx, u.flakes, flake, u.lockFile)
+}
+
+// sign signs every system and all it depends on, since the nodes take nothing
+// else, and fails before any is sent if one can't be signed.
+func (u *Updater) sign(ctx context.Context, built []systems.System) error {
+	for _, system := range built {
+		if err := u.store.Sign(ctx, system.Path, u.signingKey); err != nil {
+			return fmt.Errorf("failed to sign the system of %s: %w", system.Host, err)
+		}
+	}
+	return nil
+}
+
+// keepAll keeps every system on the builder, which may have to send them
+// again to a node that catches up.
+func (u *Updater) keepAll(paths fleet.Systems) {
+	for host, path := range paths {
+		if err := u.store.Keep(host, path); err != nil {
+			log.Error("Failed to keep a system, which may be collected as garbage", "host", host, "err", err)
+		}
 	}
 }
 
@@ -136,6 +179,9 @@ func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
 			log.Warn("The flake has no system for a node", "node", node.Name)
 		case node.Id() != u.self.Id():
 			deliveries.Go(func() {
+				if slices.Contains(node.Roles, fleet.Depot) {
+					u.stock(ctx, node, paths)
+				}
 				if err := u.deliver(ctx, node, path); err != nil {
 					log.Error("Failed to send a node its system", "node", node.Name, "err", err)
 				}
@@ -148,11 +194,30 @@ func (u *Updater) distribute(ctx context.Context, paths fleet.Systems) {
 	}
 }
 
+// stock sends a depot the systems of the other nodes, to keep.
+func (u *Updater) stock(ctx context.Context, depot fleet.Node, paths fleet.Systems) {
+	open := func(ctx context.Context) (io.ReadWriteCloser, error) { return u.network.Open(ctx, depot.Id()) }
+	for host, path := range paths {
+		if host == depot.Name {
+			continue
+		}
+		err := u.store.Send(ctx, path, open)
+		if err == nil {
+			err = u.network.Send(depot.Id(), message{Kind: kindKeep, System: path, Host: host}.encode())
+		}
+		if err != nil {
+			log.Error("Failed to send a depot the system of another node", "depot", depot.Name, "host", host, "err", err)
+		}
+	}
+}
+
 func (u *Updater) deliver(ctx context.Context, node fleet.Node, system nix.StorePath) error {
 	log.Info("Sending the system...", "node", node.Name)
 	open := func(ctx context.Context) (io.ReadWriteCloser, error) { return u.network.Open(ctx, node.Id()) }
 	if err := u.store.Send(ctx, system, open); err != nil {
-		return err
+		// The node tells the fleet, since it can't tell a refused path from
+		// one that never came.
+		return errors.Join(err, u.network.Send(node.Id(), message{Kind: kindUndelivered, System: system}.encode()))
 	}
 	if err := u.network.Send(node.Id(), message{Kind: kindActivate, System: system}.encode()); err != nil {
 		return err
@@ -169,6 +234,7 @@ func (u *Updater) activate(ctx context.Context, system nix.StorePath) {
 		log.Info("Stopping before the switch ends, which goes on without ranka", "system", system)
 		return
 	}
+	u.progress.Switched(system, err)
 	if err != nil {
 		log.Error("Failed to switch to the system", "system", system, "err", err)
 		return
@@ -176,29 +242,39 @@ func (u *Updater) activate(ctx context.Context, system nix.StorePath) {
 	log.Info("Switched to the system", "system", system)
 }
 
-// Order starts an update of the whole fleet, or asks the builder to. It
-// returns before the update is done.
-func (u *Updater) Order() error {
+// Update updates the flake's lock and then the whole fleet, or asks the
+// builder to. It returns before the update is done.
+func (u *Updater) Update() error {
+	return u.order(kindUpdate)
+}
+
+func (u *Updater) order(order kind) error {
 	builder, found := u.members.Builder()
 	if !found {
 		return errors.New("the fleet declares no builder")
 	}
 	if builder.Id() == u.self.Id() {
-		return u.accept()
+		return u.accept(order)
 	}
-	if err := u.network.Send(builder.Id(), message{Kind: kindUpdate}.encode()); err != nil {
+	if err := u.network.Send(builder.Id(), message{Kind: order}.encode()); err != nil {
 		return fmt.Errorf("failed to reach the builder, %s: %w", builder.Name, err)
 	}
-	log.Info("Asked the builder for an update", "builder", builder.Name)
+	log.Info("Passed the order on to the builder", "order", order, "builder", builder.Name)
 	return nil
 }
 
-func (u *Updater) accept() error {
+func (u *Updater) accept(order kind) error {
 	if !u.updating.CompareAndSwap(false, true) {
 		return ErrBusy
 	}
-	u.orders <- struct{}{}
+	u.orders <- order
 	return nil
+}
+
+// Publish sends the whole fleet the flake as it is in its repository, lock
+// included, or asks the builder to. It returns before that is done.
+func (u *Updater) Publish() error {
+	return u.order(kindPublish)
 }
 
 // Receive acts on a message another node sent, without waiting for the work
@@ -215,14 +291,25 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 		return err
 	}
 	builder, _ := u.members.Builder()
-	if received.Kind == kindUpdate {
+	switch received.Kind {
+	case kindUpdate, kindPublish:
 		if builder.Id() != u.self.Id() {
 			return errors.New("this node is not the builder")
 		}
-		return u.accept()
+		return u.accept(received.Kind)
+	case kindKeep:
+		if builder.Id() != from.Id() || !slices.Contains(u.self.Roles, fleet.Depot) {
+			return errors.New("only a depot keeps systems, and only from the builder")
+		}
+		return u.store.Keep(received.Host, received.System)
 	}
-	if builder.Id() != from.Id() {
-		return errors.New("only the builder sends systems")
+	if !u.members.Supplies(from.Id()) {
+		return errors.New("only the builder and the depots send systems")
+	}
+	if received.Kind == kindUndelivered {
+		log.Error("A system could not be added to this machine's store, so it stays as it is; a path without a valid signature by a builder is refused", "node", from.Name, "system", received.System)
+		u.progress.Switched(received.System, errors.New("the system could not be delivered"))
+		return nil
 	}
 	// Only the latest system matters, so it replaces one still waiting.
 	select {
@@ -233,10 +320,10 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 	return nil
 }
 
-// Serve lets the builder add systems to this machine's store.
+// Serve lets the builder and the depots add systems to this machine's store.
 func (u *Updater) Serve(ctx context.Context, from fleet.Node, stream io.ReadWriteCloser) {
-	if builder, _ := u.members.Builder(); builder.Id() != from.Id() {
-		log.Warn("Refused a stream, since only the builder sends systems", "node", from.Name)
+	if !u.members.Supplies(from.Id()) {
+		log.Warn("Refused a stream, since only the builder and the depots send systems", "node", from.Name)
 		return
 	}
 	defer u.progress.Begin(fleet.Receiving)()

@@ -13,7 +13,7 @@ func updateCommand() *cobra.Command {
 	var configFile string
 	command := &cobra.Command{
 		Use:   "update",
-		Short: "Update the whole fleet, through this machine's node",
+		Short: "Update the flake's lock and the whole fleet, through this machine's node",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load(configFile)

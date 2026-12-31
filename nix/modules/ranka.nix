@@ -82,11 +82,19 @@ in
               description = "The public key `ranka keygen` printed when it created the node's private key.";
             };
             roles = mkOption {
-              type = types.listOf (types.enum [ "builder" ]);
+              type = types.listOf (
+                types.enum [
+                  "builder"
+                  "depot"
+                ]
+              );
               default = [ ];
               description = ''
                 What the node does besides receiving updates. The `builder`, one
-                per fleet, builds every system and sends each node its own.
+                per fleet, builds every system and sends each node its own. A
+                `depot`, such as a server that is always on, also gets and keeps
+                the system of every node, and sends it to a node that comes back
+                while the builder is off.
               '';
             };
           };
@@ -99,7 +107,9 @@ in
       default = null;
       example = "github:machado/fleet";
       description = ''
-        The fleet's flake, which the builder needs.
+        The fleet's flake, which the builder needs. It must be on a branch of a
+        Git repository, which the builder fetches before every update or
+        publication.
       '';
     };
 
@@ -109,8 +119,7 @@ in
       description = ''
         Whether the builder commits the updated `flake.lock` and pushes it to
         the flake's repository, once every system is built. root on the builder
-        must be able to push to it. A flake that is not in a Git repository
-        keeps its lock, and the updated one stays in
+        must be able to push to it. Without it, the updated lock stays in
         {option}`services.ranka.stateDir`.
       '';
     };
@@ -120,9 +129,9 @@ in
       default = null;
       example = "https://example.org/machado/fleet.git";
       description = ''
-        Git URL the lock is pushed to. By default it comes from
-        {option}`services.ranka.flake`: `github:machado/fleet` is pushed to
-        `git@github.com:machado/fleet.git`.
+        Another Git URL for the repository of {option}`services.ranka.flake`, to
+        fetch it and push its lock. By default it comes from the flake:
+        `github:machado/fleet` gives `git@github.com:machado/fleet.git`.
       '';
     };
 
@@ -194,7 +203,7 @@ in
     socket = mkOption {
       type = types.str;
       default = "/run/ranka/ranka.sock";
-      description = "Socket through which `ranka update` reaches this machine's node.";
+      description = "Socket through which `ranka update` and `ranka publish` reach this machine's node.";
     };
 
     statusSocket = mkOption {
@@ -239,12 +248,29 @@ in
         message = "services.ranka.flake is missing, and this machine is the builder.";
       }
       {
+        assertion = config.nix.settings.require-sigs or true;
+        message = "ranka needs nix.settings.require-sigs, since a node takes only systems that a builder of the fleet signed.";
+      }
+      {
+        assertion =
+          let
+            allowed = config.nix.settings.allowed-users or [ "*" ];
+          in
+          lib.elem "*" allowed || lib.elem "nobody" allowed;
+        message = "ranka needs nobody in nix.settings.allowed-users, since it receives systems through the Nix daemon as that user.";
+      }
+      {
         assertion = cfg.statusGroup == null || config.users.groups ? ${cfg.statusGroup};
         message = "services.ranka.statusGroup is not a group of this machine: ${toString cfg.statusGroup}.";
       }
     ];
 
     environment.systemPackages = [ cfg.package ];
+
+    # The builder signs with its node key, which Nix reads as one of its own.
+    nix.settings.extra-trusted-public-keys = map (
+      name: "ranka-${name}:${cfg.nodes.${name}.publicKey}"
+    ) builders;
     environment.etc."ranka/ranka.toml".source = configFile;
 
     networking.firewall.allowedTCPPorts = mkIf cfg.openFirewall [ port ];
@@ -261,13 +287,23 @@ in
         config.systemd.package
         pkgs.gitMinimal
       ];
-      environment.HOME = "/root";
+      environment = {
+        HOME = "/root";
+        # Nobody can answer a question from a service, so Git fails at once
+        # instead of waiting for a password or a host key.
+        GIT_TERMINAL_PROMPT = "0";
+        GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+      };
 
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} node";
         LoadCredential = "key:${cfg.keyFile}";
         Restart = "on-failure";
         RestartSec = 5;
+      }
+      // lib.optionalAttrs (cfg.stateDir == "/var/lib/ranka") {
+        StateDirectory = "ranka";
+        StateDirectoryMode = "0700";
       };
     };
 

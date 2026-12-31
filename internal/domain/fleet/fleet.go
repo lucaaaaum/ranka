@@ -58,6 +58,26 @@ func (f Fleet) Builder() (Node, bool) {
 	return Node{}, false
 }
 
+// Suppliers are the nodes that send systems: the builder first, then every
+// depot, in the order the fleet declares them.
+func (f Fleet) Suppliers() []Node {
+	var suppliers []Node
+	if builder, found := f.Builder(); found {
+		suppliers = append(suppliers, builder)
+	}
+	for _, node := range f {
+		if slices.Contains(node.Roles, Depot) && !slices.Contains(node.Roles, Builder) {
+			suppliers = append(suppliers, node)
+		}
+	}
+	return suppliers
+}
+
+// Supplies tells whether the node id identifies sends systems.
+func (f Fleet) Supplies(id NodeId) bool {
+	return slices.ContainsFunc(f.Suppliers(), func(node Node) bool { return node.Id() == id })
+}
+
 // Except gives the nodes other than the one id identifies.
 func (f Fleet) Except(id NodeId) []Node {
 	var others []Node
