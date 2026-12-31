@@ -8,6 +8,8 @@
 - [x] Nix flake with the Go dev shell and the `ranka` package (static binary).
 - [x] CI on every PR: `nix build` on `x86_64-linux` and `aarch64-linux`, and the tests.
 - [x] Lint on every PR: gofmt, go vet, golangci-lint and nixfmt.
+- [x] Actions pinned to commits.
+- [ ] Decide: how to keep the pinned actions up to date, since `main` only takes release branches and Dependabot opens its pull requests against one fixed branch.
 - [x] Release rules check on PRs into `main` and `support/vN`.
 - [x] Release workflow: version tag and binaries on merge.
 
