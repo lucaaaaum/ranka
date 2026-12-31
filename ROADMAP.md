@@ -7,6 +7,7 @@
 - [x] Release branches (`release/vX.Y.Z`, `hotfix/vX.Y.Z`) into `main`, the branch name being the version.
 - [x] Nix flake with the Go dev shell and the `ranka` package (static binary).
 - [x] CI on every PR: `nix build` on `x86_64-linux` and `aarch64-linux`, and the tests.
+- [x] Lint on every PR: gofmt, go vet, golangci-lint and nixfmt.
 - [x] Release rules check on PRs into `main` and `support/vN`.
 - [x] Release workflow: version tag and binaries on merge.
 

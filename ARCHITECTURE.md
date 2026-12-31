@@ -153,7 +153,7 @@ services.ranka = {
 
 `node`, `listen`, `heartbeatInterval`, `pushLock`, `repository`, `stateDir`, `socket`, `statusSocket`, `statusGroup` and `package` have defaults. A host the fleet does not declare, a second builder, a builder without `flake`, a malformed public key, a `statusGroup` that does not exist or a key file in the Nix store fails the evaluation.
 
-The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
+The module writes `/etc/ranka/ranka.toml` and runs `ranka node` as the systemd service `ranka`, as root, which restarts when the fleet changes. With the default `stateDir`, systemd creates it as the service's `StateDirectory`, readable by root alone. Git runs with no terminal prompt and with SSH in batch mode, so a missing password or an unknown host key fails the fetch at once instead of holding it up. The file is in the Nix store, which anyone on the machine can read, so it never holds the private key, only a path. systemd hands the key over as a credential, so its file may stay readable by root alone.
 
 The builder also gets a systemd timer, `ranka-update`, which runs `ranka update` at the times `updateSchedule` gives, every day by default. The other nodes have none, so the fleet gets a single update each time. A time missed while the builder was off is made up for when it boots.
 
@@ -172,7 +172,7 @@ With `systemd.enable = false` the module creates no service and no timer: it onl
 
 ## Packaging and releases
 
-The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and two shells: `default` for development and `ci` with only Go. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status and connections, and `checks.<system>.update` updates two from end to end, one order coming through polkit, publishes a change without touching the lock, and leaves one behind. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
+The flake exposes the `ranka` package (also the default), a static binary (`CGO_ENABLED=0`), and three shells: `default` for development, `ci` with only Go and `lint` with what the lint needs. Every pull request builds the package on `x86_64-linux` and `aarch64-linux`, checks the formatting of the Go and Nix files and runs `go vet` and golangci-lint (`.github/scripts/lint.sh`), runs the tests with at least 90% coverage, and boots virtual machines through the NixOS module (Linux only): `checks.<system>.nixos-module` runs three nodes that join and leave, and asks for their status and connections, and `checks.<system>.update` updates two from end to end, one order coming through polkit, publishes a change without touching the lock, and leaves one behind. Merging a `release/vX.Y.Z` or `hotfix/vX.Y.Z` branch into `main` tags the version and publishes the binaries as a GitHub release.
 
 ## Design
 

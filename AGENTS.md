@@ -4,7 +4,7 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Project
 
-ranka is a single Go binary that keeps a fleet of NixOS hosts on the same `flake.lock`. The fleet is declared in the flake, and every node has one or more roles: a king (any number of them) decides to update or roll back, a builder builds every `nixosConfigurations.<host>` and sends each node its system, and a peasant only receives updates. A king that runs `ranka update` takes the talking stick, which keeps every other node quiet until the update completes; each update is a numbered round, signed by the king, that a node applies only once. ranka uses no binary cache, no CI server, webhook or polling, and does no scheduling of its own: the NixOS module's systemd timer does it. [ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
+ranka is a single Go binary that keeps a fleet of NixOS hosts on the same `flake.lock`. The fleet is declared in the flake. Today a builder builds every `nixosConfigurations.<host>` and sends each node its system, any node can order an update, and the others only receive. The design adds kings, which decide to update or roll back, a talking stick, which keeps every other node quiet until an update completes, and numbered rounds, signed by a king, that a node applies only once; none of these exist yet, so check ARCHITECTURE.md before assuming they do. ranka uses no binary cache, no CI server, webhook or polling, and does no scheduling of its own: the NixOS module's systemd timer does it. [ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
 
 Every behavior a user could reasonably want another way is configurable, but ships with a default good enough that an ordinary user never has to touch it. When a behavior is decided, pick that default first, and add the setting that changes it to the roadmap when it is not built at once.
 
@@ -36,13 +36,14 @@ The dev environment is a Nix flake loaded through direnv (`use flake`); `nix/AGE
 go run ./cmd/ranka help
 go build ./...
 go vet ./...
+.github/scripts/lint.sh            # gofmt, go vet, golangci-lint and nixfmt, as CI runs them (nix develop .#lint)
 go mod tidy && go mod vendor       # after changing a dependency; vendor/ is committed
 go test ./...
 .github/scripts/coverage.sh       # run the tests and measure the coverage (--require fails below the minimum)
 nix build .#ranka                  # build the static ranka binary into result/
 nix build .#checks.x86_64-linux.nixos-module  # boot nodes in virtual machines
 nix build .#checks.x86_64-linux.update        # update two of them from end to end
-nixfmt flake.nix nix/              # format the Nix files
+git ls-files -z '*.nix' | xargs -0 nixfmt  # format the Nix files
 ```
 
 ### Tests
