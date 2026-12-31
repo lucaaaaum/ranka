@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -293,5 +294,45 @@ func TestNodeReportsItsChanges(t *testing.T) {
 			listener.Left(grace.Id())
 			expectSent("when it leaves", report{System: oldSystem, Connected: peers[:1]})
 		})
+	})
+}
+
+func TestDepotsKeepTheLastUpdate(t *testing.T) {
+	depot := fleet.Node{Name: "machado", PublicKey: ed25519.PublicKey("m"), Roles: []fleet.Role{fleet.Depot}}
+	members := fleet.Fleet{ada, depot, grace}
+	latest := fleet.Systems{"grace": newSystem}
+
+	m := &machine{system: oldSystem}
+	keeper := NewPresence(depot, members, m, m)
+	run(t, keeper, m, func(_ context.Context, listener fleet.Listener) {
+		listener.Joined(ada.Id())
+		listener.Received(ada.Id(), report{System: oldSystem, Latest: latest}.encode())
+		listener.Received(ada.Id(), report{System: newSystem, Latest: latest}.encode())
+	})
+	if !maps.Equal(m.saved, latest) || !maps.Equal(keeper.Latest(), latest) || !maps.Equal(keeper.ownReport().Latest, latest) {
+		t.Errorf("the depot saved %v and knows %v", m.saved, keeper.Latest())
+	}
+	if again := NewPresence(depot, members, m, m); !maps.Equal(again.Latest(), latest) {
+		t.Errorf("after a restart the depot knows %v", again.Latest())
+	}
+	m.broken = true
+	run(t, NewPresence(depot, members, &machine{system: oldSystem}, m), m, func(_ context.Context, listener fleet.Listener) {
+		listener.Received(ada.Id(), report{System: oldSystem, Latest: fleet.Systems{"grace": oldSystem}}.encode())
+	})
+
+	other := &machine{system: oldSystem}
+	peasant := NewPresence(grace, members, other, other)
+	run(t, peasant, other, func(_ context.Context, listener fleet.Listener) {
+		listener.Joined(depot.Id())
+		listener.Received(depot.Id(), report{System: oldSystem, Latest: latest}.encode())
+		if !maps.Equal(peasant.Latest(), latest) {
+			t.Errorf("with the builder away, a node learned %v from the depot", peasant.Latest())
+		}
+		listener.Joined(ada.Id())
+		listener.Received(depot.Id(), report{System: oldSystem, Latest: fleet.Systems{"grace": oldSystem}}.encode())
+		if !maps.Equal(peasant.Latest(), latest) {
+			t.Errorf("with the builder there, a node learned %v from the depot", peasant.Latest())
+		}
+		listener.Received(grace.Id(), report{System: oldSystem, Latest: fleet.Systems{"grace": oldSystem}}.encode())
 	})
 }

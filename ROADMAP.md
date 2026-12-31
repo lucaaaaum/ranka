@@ -42,6 +42,8 @@
 - [ ] King: decides to update and to roll back.
 - [x] Builder: takes the order, builds every system and sends each node its own.
 - [x] Peasant: passive, only receives updates.
+- [x] Depot: keeps the system of every node, and sends it to a node that comes back while the builder is off.
+- [x] Several depots, in the order the fleet declares them.
 - [ ] Roles are capabilities declared per node, so one machine can be both king and builder.
 - [ ] A fleet can have several kings, and any of them can run `ranka update` at any time.
 - [ ] Decide: what `ranka update` does on a node that is not a king (refuse, or pass the request on to a king).
@@ -129,11 +131,15 @@
 - [ ] A node that is behind asks any node for the signed order of the latest round, and applies only that one when it missed several.
 - [ ] The system comes from the builder or from any node that already has the path in its store.
 - [ ] Catching up is not a new round, so it needs no talking stick.
+- [x] The builder, or else the first depot connected, sends a node that is behind the system of the last update.
+- [x] Suppliers keep every system they hold as a garbage collector root.
+- [ ] Remove the roots of hosts the flake no longer declares.
 
 ## Security
 
 - [x] A key pair per node, always required.
 - [x] Connections between nodes encrypted, and accepted only from the keys the fleet declares.
 - [ ] Every order is signed by a king, and a node acts on it only when the signature belongs to a king of the fleet.
+- [ ] Nodes receive systems as untrusted clients of their store (`require-sigs`), so a supplier cannot act on a node without a king's order.
 - [ ] The builder signs what it builds (`nix store sign`), and every node lists the builders' keys in `trusted-public-keys`.
 - [ ] Secrets through sops-nix, decrypted only on the node that uses them.

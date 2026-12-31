@@ -11,7 +11,7 @@ ranka is starting out, but it already updates a fleet. Its CLI has `ranka update
 ## How it will work
 
 1. The whole fleet is declared in the flake: every node, its roles, its score and its public key.
-2. Each node is a king (it decides to update or roll back, and there can be several), a builder (it builds the systems and sends them out), a peasant (it only receives updates), or more than one of these.
+2. Each node is a king (it decides to update or roll back, and there can be several), a builder (it builds the systems and sends them out), a depot (a machine that is always on, which keeps every system and hands it to a node that comes back while the builder is off), a peasant (it only receives updates), or more than one of these.
 3. A king that runs `ranka update` takes the talking stick, and every other node stays quiet until the update completes.
 4. The king updates `flake.lock` and sends the flake to the builder, which builds every `nixosConfigurations.<host>` and sends each node its system with the king's signed order.
 5. A node that was off catches up when it comes back, asking any other node for the order it missed.
@@ -29,7 +29,7 @@ ranka is starting out, but it already updates a fleet. Its CLI has `ranka update
 
 1. Create each node's key with `ranka keygen <file>`, which prints the public key. Deliver the file to its host, with sops-nix for example.
 2. Add ranka to the flake's inputs and `ranka.nixosModules.default` to every host.
-3. Declare the fleet in `services.ranka`, as [ARCHITECTURE.md](ARCHITECTURE.md#nixos-module) shows, with one node as the builder and the flake it builds, and switch every host.
+3. Declare the fleet in `services.ranka`, as [ARCHITECTURE.md](ARCHITECTURE.md#nixos-module) shows, with one node as the builder and the flake it builds, and switch every host. When the builder is not always on, make a machine that is, such as a server, a `depot`, so a node that was off during an update still gets it.
 4. Let root on the builder clone and push to the flake's repository, for example with a deploy key that can write, since the builder builds from its own clone and each update commits its `flake.lock` there. Declare the repository's host key too, as `programs.ssh.knownHosts` does, since ranka never answers a question about an unknown host. `services.ranka.pushLock = false` turns the push off.
 5. Run `sudo ranka status` on any host to see which nodes it is connected to and, from the first update on, which are updated.
 6. Run `sudo ranka update` on any host. `journalctl -u ranka` on the builder shows the update, and on each host, its switch. From then on the fleet updates every day; set `services.ranka.updateSchedule` to change that.

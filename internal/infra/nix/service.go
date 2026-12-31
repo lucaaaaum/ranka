@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,7 +20,10 @@ const (
 	transferSilence = 5 * time.Minute
 	switchPause     = time.Second
 	switchUnit      = "ranka-switch"
-	systemProfile   = "/nix/var/nix/profiles/system"
+	// gcRoots holds a link to every system ranka keeps, which Nix never
+	// collects.
+	gcRoots       = "/nix/var/nix/gcroots/ranka"
+	systemProfile = "/nix/var/nix/profiles/system"
 	// runningSystem changes when a switch succeeds, while the profile already
 	// changes before it.
 	runningSystem = "/run/current-system"
@@ -40,11 +44,12 @@ type Service struct {
 	// silence is how long a transfer may pass nothing before it is cut.
 	silence time.Duration
 	// pause is how long to wait before asking again whether a switch ended.
-	pause time.Duration
+	pause   time.Duration
+	gcRoots string
 }
 
 func NewService(command Command) *Service {
-	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem, silence: transferSilence, pause: switchPause}
+	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem, silence: transferSilence, pause: switchPause, gcRoots: gcRoots}
 }
 
 func (s *Service) UpdateLock(ctx context.Context, flake nix.Flake, lockFile string) error {
@@ -135,6 +140,22 @@ func (s *Service) Activate(ctx context.Context, system nix.StorePath) error {
 	_, err := s.command(ctx, "systemd-run", "--unit", switchUnit, "--collect", "--quiet", "--wait", "--service-type", "exec",
 		string(system)+"/bin/switch-to-configuration", "switch")
 	return err
+}
+
+// Keep replaces the link at once, so a system is never left without one.
+func (s *Service) Keep(host nix.Host, path nix.StorePath) error {
+	if err := os.MkdirAll(s.gcRoots, 0o755); err != nil {
+		return err
+	}
+	link := filepath.Join(s.gcRoots, string(host))
+	temporary := link + ".new"
+	if err := os.Remove(temporary); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Symlink(string(path), temporary); err != nil {
+		return err
+	}
+	return os.Rename(temporary, link)
 }
 
 // awaitSwitch lets a switch that outlived the ranka that started it end first,
