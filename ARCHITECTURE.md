@@ -16,7 +16,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `ranka publish` sends the whole fleet the flake as it is in its repository, for a change in the configuration alone: it is `ranka update` without updating `flake.lock` and without pushing anything. A change reaches the fleet only once it is pushed to the repository.
 
-`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated`, `switch failed` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running. `--json` prints the same as [other programs](#other-programs) read.
+`ranka status` shows the fleet as this machine's node sees it: whether it is connected to all the other nodes and whether every system is up to date, then each node's role, address, connection and for how long, and the state of its system, the node it runs on first, in a table drawn with lipgloss, whose colors go away when the output is not a terminal or `NO_COLOR` is set. A node never seen since ranka started has been disconnected since then. The system is one of these, as [Who is updated](#who-is-updated) tells: `building`, `sending`, `receiving` or `switching` while an update runs, and otherwise `updated`, `outdated`, `failed` or `unknown`. Like `ranka update`, it needs root; it fails at once when the node is not running. `--json` prints the same as [other programs](#other-programs) read.
 
 `ranka nodes list` shows how the nodes are connected among themselves: how many nodes each one is connected to, and which ones it is not. `ranka nodes <node> list` lists the nodes that node is connected to. Both come from what each node told this machine's node, so they are unknown for a node that is not connected to it. They need root, as `ranka status` does.
 
@@ -32,7 +32,7 @@ The sections up to [Design](#design) describe only what is implemented. [Design]
 
 `internal/infra/nix` fulfills all three with the Nix CLI, and is the only package that runs it. Nix's progress and errors go straight to stderr. When its context ends, a running program gets SIGTERM and ten seconds to stop.
 
-Signing is the only operation not used yet.
+The builder signs every system it builds, and all it depends on, before it sends any: see [Signatures](#signatures).
 
 The switch runs in a transient systemd unit, `ranka-switch`, since it may restart ranka's own service, which would kill a switch that ran inside it. When a switch that a previous ranka started is still running, the next one waits for it to end, since two switches must never run at once.
 
@@ -79,7 +79,7 @@ A node's id is the SHA-256 of its public key.
 6. The builder sends each node its system, all at once, then tells it to switch. A node out of reach is left behind until the next update or publication, without stopping the others.
 7. Each node makes the system its profile and switches to it. It takes systems only from the builder and the depots. The builder switches last, since that may restart ranka.
 
-Each node tells the others when its switch to the system of the last update failed, so `ranka status` shows `switch failed` rather than `outdated` for it; the error itself is only in its own logs. A node forgets this when it restarts.
+Each node tells the others when the system of the last update failed to reach it or to switch, so `ranka status` shows `failed` rather than `outdated` for it; the error itself is only in the logs. A supplier that could not add a system to a node's store, as when the node refused it for lacking a valid signature, tells that node so. A node forgets this when it restarts.
 
 ### Who is updated
 
@@ -95,7 +95,11 @@ The builder and the depots are the suppliers, and a node takes streams and syste
 
 ### Sending a system
 
-A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder and the [depots](#depots) alone. A transfer through which nothing passes for five minutes is cut, so a node that hangs never holds the update up for good: it is left behind, as one out of reach. As `ranka node` is root, the daemon trusts it and asks for no signatures, which gives the builder no more than it had, since nodes already run the systems it sends.
+A system travels through ranka's own network, so no node needs an SSH server. The builder runs `nix copy` to a temporary socket, whose bytes go through a [stream](#network) to the other node, which hands them to its Nix daemon: the builder's Nix sees the other store as a local one, and sends only what it lacks. A node accepts streams from the builder and the [depots](#depots) alone. A transfer through which nothing passes for five minutes is cut, so a node that hangs never holds the update up for good: it is left behind, as one out of reach.
+
+### Signatures
+
+The builder signs every system it builds, and everything it depends on, with `nix store sign` and its own node key, which Nix reads as `ranka-<builder>` once ranka writes it in Nix's format to `signing.key` in the state directory, readable by root alone. The NixOS module adds `ranka-<builder>:<public key>` to `extra-trusted-public-keys` on every node. A node hands the streams it receives to `nix-daemon --stdio` run as `nobody`, which passes them on to the machine's own daemon. That daemon never trusts such a user, so, with `require-sigs`, it adds only paths signed by a trusted key, whatever the sender asks. So a depot, or anyone who takes its place, can only hand over what a builder signed. The module requires `require-sigs` and `nobody` among `allowed-users`. A system that fails to sign stops the order before anything is sent.
 
 The repository comes from the flake's reference: `github:machado/fleet` is fetched from and pushed to `git@github.com:machado/fleet.git`, and `git+ssh`, `git+https` and `git+file` ones to their own URL, on the branch the reference names. A flake that is not in a Git repository, or is pinned to a commit, has none, and a builder refuses to start with it. With `repository` set, the builder fetches, builds and pushes there instead, a mirror for example. `internal/infra/git` fulfills the `FlakeRepository` contract with the Git CLI, which authenticates as root on the builder does.
 
@@ -124,7 +128,7 @@ Any program of the machine can follow the state of the fleet through a Unix sock
 - The node the program talks to comes first, the only one with `self`.
 - `since` is when `connected` last changed, or when ranka started.
 - `system` is `updated`, `outdated` or `unknown`, as [Who is updated](#who-is-updated) tells.
-- `failed` is `true` for an outdated node that tried to switch to the system of the last update and could not.
+- `failed` is `true` for an outdated node that the system of the last update failed to reach, or to switch.
 - `activity` is `building`, `sending`, `receiving` or `switching`, and `null` when the node is not in an update.
 - `peers` are the nodes it is connected to, and `null` when that is unknown.
 
@@ -228,4 +232,4 @@ A node that was off during a round comes back behind. When it reconnects, it com
 
 Telling a node to switch systems amounts to root on it, so every node has a key pair, always. Every order is signed by a king, and a node acts on it only when the signature belongs to a king declared in the fleet. The builder signs what it builds with `nix store sign`, and every node lists the builders' keys in `trusted-public-keys`, so it accepts only systems a builder of the fleet made. Secrets go through sops-nix and are decrypted only on the node that uses them.
 
-Signed orders only protect a node once the builder can no longer act on it without one. Today a supplier talks to a node's Nix daemon as a trusted client, since `ranka node` runs as root, which already gives it root on that node whatever an order says. So, before orders are signed, a node must receive systems as an untrusted client of its store, which accepts only paths signed by a builder whose key it lists in `trusted-public-keys` (`require-sigs`), and switch only to a system that an order signed by a king names.
+Nodes already receive systems as untrusted clients of their store, so they accept only what a builder signed ([Signatures](#signatures)). What is left is for a node to switch only to a system that an order signed by a king names.

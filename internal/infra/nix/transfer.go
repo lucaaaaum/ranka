@@ -7,16 +7,18 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"charm.land/log/v2"
 
 	"ranka/internal/domain/nix"
 )
-
-const daemonSocket = "/nix/var/nix/daemon-socket/socket"
 
 // Send makes the other machine's Nix daemon look like one of this machine, so
 // Nix itself finds out what is missing there and sends nothing else.
@@ -39,9 +41,7 @@ func (s *Service) Send(ctx context.Context, path nix.StorePath, open func(contex
 	defer server.Close()
 	forwarding.Go(func() { s.forward(ctx, server, open) })
 
-	// The connection already proves who sends the path, so it needs no
-	// signature.
-	_, err = s.nix(ctx, "copy", "--no-check-sigs", "--to", "unix://"+socket, string(path))
+	_, err = s.nix(ctx, "copy", "--to", "unix://"+socket, string(path))
 	return err
 }
 
@@ -91,12 +91,77 @@ func join(ctx context.Context, one, other io.ReadWriteCloser, silence time.Durat
 	return <-results
 }
 
+// Receive hands the stream to a Nix daemon that runs as an unprivileged user,
+// which passes it on to the machine's own daemon. That one never trusts such a
+// user, so it adds only paths signed by a key in trusted-public-keys, whatever
+// the sender asks: what a supplier sends must come from a builder.
 func (s *Service) Receive(ctx context.Context, stream io.ReadWriteCloser) error {
-	daemon, err := new(net.Dialer).DialContext(ctx, "unix", s.daemonSocket)
+	daemon, err := s.untrustedDaemon(ctx)
 	if err != nil {
 		return errors.Join(fmt.Errorf("failed to reach the Nix daemon: %w", err), stream.Close())
 	}
-	return join(ctx, daemon, stream, s.silence)
+	return errors.Join(join(ctx, daemon, stream, s.silence), daemon.wait())
+}
+
+func (s *Service) untrustedDaemon(ctx context.Context) (*process, error) {
+	command := exec.CommandContext(ctx, s.receiver[0], s.receiver[1:]...)
+	command.Stderr = os.Stderr
+	if s.receiverUser != "" {
+		credential, err := credentialOf(s.receiverUser)
+		if err != nil {
+			return nil, err
+		}
+		command.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
+		command.Env = append(os.Environ(), "HOME=/var/empty")
+	}
+	in, err := command.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := command.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	return &process{Reader: out, in: in, command: command}, nil
+}
+
+func credentialOf(name string) (*syscall.Credential, error) {
+	found, err := user.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	uid, uidErr := strconv.ParseUint(found.Uid, 10, 32)
+	gid, gidErr := strconv.ParseUint(found.Gid, 10, 32)
+	if err := errors.Join(uidErr, gidErr); err != nil {
+		return nil, err
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}, nil
+}
+
+// process talks through a program's standard input and output.
+type process struct {
+	io.Reader
+	in      io.WriteCloser
+	command *exec.Cmd
+}
+
+func (p *process) Write(b []byte) (int, error) { return p.in.Write(b) }
+
+// Close ends the program's input, which ends a daemon that serves it.
+func (p *process) Close() error { return p.in.Close() }
+
+// wait leaves out how the daemon exits once its input ends, which says nothing
+// about what it was given.
+func (p *process) wait() error {
+	err := p.command.Wait()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil
+	}
+	return err
 }
 
 // hearing tells heard every time something is read.

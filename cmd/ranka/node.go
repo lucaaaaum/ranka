@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"charm.land/log/v2"
@@ -14,6 +15,7 @@ import (
 
 	"ranka/internal/application/nodes"
 	"ranka/internal/application/updates"
+	"ranka/internal/domain/fleet"
 	"ranka/internal/domain/nix"
 	"ranka/internal/infra/config"
 	"ranka/internal/infra/control"
@@ -63,7 +65,13 @@ func nodeCommand(flakes nix.FlakeService, store nix.StoreService, system nix.Sys
 			}
 			source := git.NewFlakeRepository(command, cfg.Repository, filepath.Join(cfg.StateDir, "repository"))
 			presence := nodes.NewPresence(cfg.Self, cfg.Fleet, system, state.SystemsFile(filepath.Join(cfg.StateDir, "systems.json")))
-			updater := updates.New(cfg.Self, cfg.Fleet, filepath.Join(cfg.StateDir, "flake.lock"), source, cfg.PushLock, connections, flakes, store, system, presence)
+			signingKey := filepath.Join(cfg.StateDir, "signing.key")
+			if slices.Contains(cfg.Self.Roles, fleet.Builder) {
+				if err := keys.WriteSigningKey(signingKey, cfg.Self.SigningKeyName(), key); err != nil {
+					return errors.Join(err, readers.Close(), orders.Close(), server.Close())
+				}
+			}
+			updater := updates.New(cfg.Self, cfg.Fleet, filepath.Join(cfg.StateDir, "flake.lock"), signingKey, source, cfg.PushLock, connections, flakes, store, system, presence)
 
 			var tasks sync.WaitGroup
 			defer tasks.Wait()

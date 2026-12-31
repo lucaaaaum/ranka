@@ -36,36 +36,39 @@ type Updater struct {
 	self     fleet.Node
 	members  fleet.Fleet
 	lockFile string
-	source   nix.FlakeRepository
-	pushLock bool
-	network  fleet.Network
-	flakes   nix.FlakeService
-	store    nix.StoreService
-	system   nix.SystemService
-	progress Progress
+	// signingKey is the file with the key the builder signs systems with.
+	signingKey string
+	source     nix.FlakeRepository
+	pushLock   bool
+	network    fleet.Network
+	flakes     nix.FlakeService
+	store      nix.StoreService
+	system     nix.SystemService
+	progress   Progress
 
 	updating atomic.Bool
 	orders   chan kind
 	received chan nix.StorePath
 }
 
-// New takes the file that keeps the flake's updated lock, the flake's
-// repository and whether to push the lock there, all of which only the builder
-// uses.
-func New(self fleet.Node, members fleet.Fleet, lockFile string, source nix.FlakeRepository, pushLock bool, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
+// New takes the file that keeps the flake's updated lock, the file with the key
+// to sign systems with, the flake's repository and whether to push the lock
+// there, all of which only the builder uses.
+func New(self fleet.Node, members fleet.Fleet, lockFile, signingKey string, source nix.FlakeRepository, pushLock bool, network fleet.Network, flakes nix.FlakeService, store nix.StoreService, system nix.SystemService, progress Progress) *Updater {
 	return &Updater{
-		self:     self,
-		members:  members,
-		lockFile: lockFile,
-		source:   source,
-		pushLock: pushLock,
-		network:  network,
-		flakes:   flakes,
-		store:    store,
-		system:   system,
-		progress: progress,
-		orders:   make(chan kind, 1),
-		received: make(chan nix.StorePath, 1),
+		self:       self,
+		members:    members,
+		lockFile:   lockFile,
+		signingKey: signingKey,
+		source:     source,
+		pushLock:   pushLock,
+		network:    network,
+		flakes:     flakes,
+		store:      store,
+		system:     system,
+		progress:   progress,
+		orders:     make(chan kind, 1),
+		received:   make(chan nix.StorePath, 1),
 	}
 }
 
@@ -99,6 +102,9 @@ func (u *Updater) carryOut(ctx context.Context, order kind) error {
 	}
 	built, err := build(ctx, flake)
 	if err != nil {
+		return err
+	}
+	if err := u.sign(ctx, built); err != nil {
 		return err
 	}
 	paths := fleet.Systems{}
@@ -138,6 +144,17 @@ func (u *Updater) buildUpdated(ctx context.Context, flake nix.Flake) ([]systems.
 // older inputs.
 func (u *Updater) buildCommitted(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
 	return systems.Build(ctx, u.flakes, flake, u.lockFile)
+}
+
+// sign signs every system and all it depends on, since the nodes take nothing
+// else, and fails before any is sent if one can't be signed.
+func (u *Updater) sign(ctx context.Context, built []systems.System) error {
+	for _, system := range built {
+		if err := u.store.Sign(ctx, system.Path, u.signingKey); err != nil {
+			return fmt.Errorf("failed to sign the system of %s: %w", system.Host, err)
+		}
+	}
+	return nil
 }
 
 // keepAll keeps every system on the builder, which may have to send them
@@ -198,7 +215,9 @@ func (u *Updater) deliver(ctx context.Context, node fleet.Node, system nix.Store
 	log.Info("Sending the system...", "node", node.Name)
 	open := func(ctx context.Context) (io.ReadWriteCloser, error) { return u.network.Open(ctx, node.Id()) }
 	if err := u.store.Send(ctx, system, open); err != nil {
-		return err
+		// The node tells the fleet, since it can't tell a refused path from
+		// one that never came.
+		return errors.Join(err, u.network.Send(node.Id(), message{Kind: kindUndelivered, System: system}.encode()))
 	}
 	if err := u.network.Send(node.Id(), message{Kind: kindActivate, System: system}.encode()); err != nil {
 		return err
@@ -286,6 +305,11 @@ func (u *Updater) receive(from fleet.Node, content []byte) error {
 	}
 	if !u.members.Supplies(from.Id()) {
 		return errors.New("only the builder and the depots send systems")
+	}
+	if received.Kind == kindUndelivered {
+		log.Error("A system could not be added to this machine's store, so it stays as it is; a path without a valid signature by a builder is refused", "node", from.Name, "system", received.System)
+		u.progress.Switched(received.System, errors.New("the system could not be delivered"))
+		return nil
 	}
 	// Only the latest system matters, so it replaces one still waiting.
 	select {

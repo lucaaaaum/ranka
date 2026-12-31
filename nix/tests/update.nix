@@ -113,6 +113,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("ranka.service")
     ada.succeed("test ! -e /var/lib/ranka/flake.lock")
     ada.succeed("test $(git -C /root/fleet.git rev-list --count main) = 2")
+    for machine in (machado, grace):
+        machine.succeed("nix --extra-experimental-features nix-command path-info --sigs $(readlink -f /nix/var/nix/profiles/system) | grep ranka-ada:")
     for machine in (ada, machado, grace):
         machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 3", timeout=60)
 
