@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ranka/internal/domain/nix"
 )
@@ -42,6 +43,7 @@ func TestActions(t *testing.T) {
 		{"update lock", func(ctx context.Context, s *Service) error { return s.UpdateLock(ctx, "/fleet", "/lock") }, []string{nixFlag + "flake update --flake /fleet --output-lock-file /lock"}},
 		{"sign", func(ctx context.Context, s *Service) error { return s.Sign(ctx, system, "/run/key") }, []string{nixFlag + "store sign --recursive --key-file /run/key " + string(system)}},
 		{"activate", func(ctx context.Context, s *Service) error { return s.Activate(ctx, system) }, []string{
+			"systemctl show --property=ActiveState --value ranka-switch.service",
 			"nix-env --profile /nix/var/nix/profiles/system --set " + string(system),
 			"systemd-run --unit ranka-switch --collect --quiet --wait --service-type exec " + string(system) + "/bin/switch-to-configuration switch",
 		}},
@@ -74,6 +76,32 @@ func TestCurrent(t *testing.T) {
 	}
 	if got, err := service.Current(); err != nil || got != system {
 		t.Errorf("Current = %q, %v, want %q", got, err, system)
+	}
+}
+
+func TestActivateAwaitsTheSwitchBefore(t *testing.T) {
+	states := []string{"active\n", "deactivating\n", "inactive\n"}
+	var lines []string
+	command := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		lines = append(lines, name)
+		if name != "systemctl" {
+			return nil, nil
+		}
+		state := states[0]
+		states = states[1:]
+		return []byte(state), nil
+	}
+	service := NewService(command)
+	service.pause = time.Millisecond
+	if err := service.Activate(t.Context(), system); err != nil || !slices.Equal(lines, []string{"systemctl", "systemctl", "systemctl", "nix-env", "systemd-run"}) {
+		t.Errorf("Activate = %v, ran %q", err, lines)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	busy := NewService(func(context.Context, string, ...string) ([]byte, error) { return []byte("active"), nil })
+	if err := busy.Activate(ctx, system); !errors.Is(err, context.Canceled) {
+		t.Errorf("Activate while a switch never ends = %v", err)
 	}
 }
 

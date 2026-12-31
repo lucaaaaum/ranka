@@ -7,12 +7,19 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
+	"time"
 
 	"ranka/internal/domain/nix"
 )
 
 const (
-	systemProfile = "/nix/var/nix/profiles/system"
+	// transferSilence is long enough for Nix to think between two paths, and
+	// short enough that a node that hangs does not hold up the update for long.
+	transferSilence = 5 * time.Minute
+	switchPause     = time.Second
+	switchUnit      = "ranka-switch"
+	systemProfile   = "/nix/var/nix/profiles/system"
 	// runningSystem changes when a switch succeeds, while the profile already
 	// changes before it.
 	runningSystem = "/run/current-system"
@@ -30,10 +37,14 @@ type Service struct {
 	command       Command
 	daemonSocket  string
 	runningSystem string
+	// silence is how long a transfer may pass nothing before it is cut.
+	silence time.Duration
+	// pause is how long to wait before asking again whether a switch ended.
+	pause time.Duration
 }
 
 func NewService(command Command) *Service {
-	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem}
+	return &Service{command: command, daemonSocket: daemonSocket, runningSystem: runningSystem, silence: transferSilence, pause: switchPause}
 }
 
 func (s *Service) UpdateLock(ctx context.Context, flake nix.Flake, lockFile string) error {
@@ -113,14 +124,38 @@ func (s *Service) Sign(ctx context.Context, path nix.StorePath, keyFile string) 
 }
 
 func (s *Service) Activate(ctx context.Context, system nix.StorePath) error {
+	if err := s.awaitSwitch(ctx); err != nil {
+		return err
+	}
 	if _, err := s.command(ctx, "nix-env", "--profile", systemProfile, "--set", string(system)); err != nil {
 		return err
 	}
 	// Switching may restart the service ranka runs in, which would kill the
 	// switch halfway if it ran there too.
-	_, err := s.command(ctx, "systemd-run", "--unit", "ranka-switch", "--collect", "--quiet", "--wait", "--service-type", "exec",
+	_, err := s.command(ctx, "systemd-run", "--unit", switchUnit, "--collect", "--quiet", "--wait", "--service-type", "exec",
 		string(system)+"/bin/switch-to-configuration", "switch")
 	return err
+}
+
+// awaitSwitch lets a switch that outlived the ranka that started it end first,
+// since two switches must never run at once.
+func (s *Service) awaitSwitch(ctx context.Context) error {
+	for {
+		state, err := s.command(ctx, "systemctl", "show", "--property=ActiveState", "--value", switchUnit+".service")
+		if err != nil {
+			return err
+		}
+		switch strings.TrimSpace(string(state)) {
+		case "active", "activating", "deactivating", "reloading":
+		default:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(s.pause):
+		}
+	}
 }
 
 func (s *Service) Current() (nix.StorePath, error) {

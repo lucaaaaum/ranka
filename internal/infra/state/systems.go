@@ -32,7 +32,8 @@ func (f SystemsFile) Load() (fleet.Systems, error) {
 	return systems, nil
 }
 
-// Save replaces the file at once, so a crash never leaves half of it.
+// Save replaces the file at once, so a crash never leaves half of it, and
+// syncs its directory, so the new file outlasts a power cut too.
 func (f SystemsFile) Save(systems fleet.Systems) error {
 	content, err := json.Marshal(systems)
 	if err != nil {
@@ -47,5 +48,16 @@ func (f SystemsFile) Save(systems fleet.Systems) error {
 	if err := errors.Join(err, temporary.Sync(), temporary.Close()); err != nil {
 		return err
 	}
-	return os.Rename(temporary.Name(), string(f))
+	if err := os.Rename(temporary.Name(), string(f)); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(string(f)))
+}
+
+func syncDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }

@@ -24,6 +24,8 @@ type Progress interface {
 	Begin(activity fleet.Activity) (end func())
 	// Built is told of the systems the builder is about to send.
 	Built(systems fleet.Systems)
+	// Switched is told how a switch of this machine ended.
+	Switched(system nix.StorePath, err error)
 }
 
 // Updater is a node's part in the fleet's updates: it passes orders on to the
@@ -181,6 +183,7 @@ func (u *Updater) activate(ctx context.Context, system nix.StorePath) {
 		log.Info("Stopping before the switch ends, which goes on without ranka", "system", system)
 		return
 	}
+	u.progress.Switched(system, err)
 	if err != nil {
 		log.Error("Failed to switch to the system", "system", system, "err", err)
 		return

@@ -32,6 +32,7 @@ type Presence struct {
 	others     []*other
 	latest     fleet.Systems
 	activities []*fleet.Activity
+	failed     nix.StorePath
 	// watched is closed, and replaced, when the status changes.
 	watched chan struct{}
 }
@@ -114,7 +115,7 @@ func (p *Presence) ownReport() report {
 	}
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	own := report{System: system, Connected: []fleet.NodeId{}}
+	own := report{System: system, Failed: p.failed, Connected: []fleet.NodeId{}}
 	for _, other := range p.others {
 		if other.connected {
 			own.Connected = append(own.Connected, other.node.Id())
@@ -171,6 +172,18 @@ func (p *Presence) Built(systems fleet.Systems) {
 	p.signal()
 }
 
+// Switched tells the fleet when this machine failed to switch to a system, so
+// the others can tell it from one that was left behind.
+func (p *Presence) Switched(system nix.StorePath, err error) {
+	p.mutex.Lock()
+	p.failed = ""
+	if err != nil {
+		p.failed = system
+	}
+	p.mutex.Unlock()
+	p.signal()
+}
+
 // Watch gives the status and a channel that is closed once it changes, while
 // Run is running.
 func (p *Presence) Watch() (fleet.Status, <-chan struct{}) {
@@ -189,7 +202,7 @@ func (p *Presence) Status() fleet.Status {
 		Node:      p.self,
 		Connected: true,
 		Since:     p.started,
-		Update:    p.latest.StateOf(p.self.Name, own.System),
+		Update:    p.latest.StateOf(p.self.Name, own.System, own.Failed),
 		Activity:  own.Activity,
 		Peers:     p.namesOf(own.Connected),
 	}}
@@ -198,7 +211,7 @@ func (p *Presence) Status() fleet.Status {
 			Node:      other.node,
 			Connected: other.connected,
 			Since:     other.since,
-			Update:    p.latest.StateOf(other.node.Name, other.report.System),
+			Update:    p.latest.StateOf(other.node.Name, other.report.System, other.report.Failed),
 			Activity:  other.report.Activity,
 			Peers:     p.namesOf(other.report.Connected),
 		})

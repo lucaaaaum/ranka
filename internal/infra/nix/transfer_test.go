@@ -135,3 +135,24 @@ func TestReceiveEnds(t *testing.T) {
 		t.Error("Receive went on after its context")
 	}
 }
+
+func TestReceiveCutsASilentTransfer(t *testing.T) {
+	service := NewService(nil)
+	service.daemonSocket = echoDaemon(t)
+	service.silence = 50 * time.Millisecond
+	near, far := net.Pipe()
+	defer near.Close()
+	done := make(chan error, 1)
+	go func() { done <- service.Receive(t.Context(), far) }()
+	if _, err := near.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := near.Read(make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("Receive went on through the silence")
+	}
+}
