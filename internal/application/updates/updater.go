@@ -117,16 +117,20 @@ func (u *Updater) carryOut(ctx context.Context, order kind) error {
 	return nil
 }
 
-// buildUpdated pushes the lock only once every system is built, so one that
-// breaks a build never reaches the repository. Failing to push does not hold
-// the fleet back.
+// buildUpdated keeps and pushes the lock only once every system is built, so one
+// that breaks a build reaches neither a publication nor the repository. Failing
+// to push does not hold the fleet back.
 func (u *Updater) buildUpdated(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
-	if err := u.flakes.UpdateLock(ctx, flake, u.lockFile); err != nil {
+	updated := u.lockFile + ".new"
+	if err := u.flakes.UpdateLock(ctx, flake, updated); err != nil {
 		return nil, fmt.Errorf("failed to update the lock: %w", err)
 	}
-	built, err := systems.Build(ctx, u.flakes, flake, u.lockFile)
+	built, err := systems.Build(ctx, u.flakes, flake, updated)
 	if err != nil {
 		return nil, err
+	}
+	if err := u.source.KeepLock(updated, u.lockFile); err != nil {
+		return nil, fmt.Errorf("failed to keep the updated lock: %w", err)
 	}
 	if !u.pushLock {
 		return built, nil
@@ -140,10 +144,17 @@ func (u *Updater) buildUpdated(ctx context.Context, flake nix.Flake) ([]systems.
 }
 
 // buildCommitted takes the lock of the last update while the repository lacks
-// it, as when it is not pushed, so a publication never takes the fleet back to
-// older inputs.
+// it, as when it is not pushed, so a publication does not take the fleet back
+// to older inputs. Once the flake changes, the repository's lock is the one
+// that matches it.
 func (u *Updater) buildCommitted(ctx context.Context, flake nix.Flake) ([]systems.System, error) {
-	return systems.Build(ctx, u.flakes, flake, u.lockFile)
+	lockFile, err := u.source.KeptLock(u.lockFile)
+	if errors.Is(err, nix.ErrStaleLock) {
+		log.Warn("Ignored the lock of the last update, since flake.nix or flake.lock may have changed in the repository, and used the repository's", "ignored", u.lockFile)
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to read the lock of the last update: %w", err)
+	}
+	return systems.Build(ctx, u.flakes, flake, lockFile)
 }
 
 // sign signs every system and all it depends on, since the nodes take nothing

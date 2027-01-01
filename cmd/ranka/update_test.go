@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,8 +23,18 @@ func orderThroughTheNode(t *testing.T, order string) {
 	path := writeConfig(t, key, keygen(t, key), "127.0.0.1:0")
 	switched := make(chan string, 1)
 	recordSwitch := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "systemd-run" {
+		last := args[len(args)-1]
+		switch {
+		case name == "systemd-run":
 			switched <- strings.Join(args, " ")
+		case name == "git" && args[0] == "clone":
+			if err := errors.Join(os.MkdirAll(last, 0o700), os.WriteFile(filepath.Join(last, "flake.nix"), nil, 0o600)); err != nil {
+				return nil, err
+			}
+		case slices.Contains(args, "--output-lock-file"):
+			if err := os.WriteFile(last, nil, 0o600); err != nil {
+				return nil, err
+			}
 		}
 		return fakeNix(ctx, name, args...)
 	}

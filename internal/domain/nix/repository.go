@@ -2,12 +2,16 @@ package nix
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
 )
 
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ErrStaleLock tells that a lock was made from another version of the flake.
+var ErrStaleLock = errors.New("the kept lock was not made from the flake as it is now")
 
 // Repository is the Git repository a flake lives in.
 type Repository struct {
@@ -25,6 +29,14 @@ type FlakeRepository interface {
 	// it got, on this machine, so everything built from it comes from that
 	// commit and Nix needs no credentials of its own to reach the repository.
 	Fetch(ctx context.Context) (Flake, error)
+	// KeepLock moves the lock in updated to lockFile, and remembers the version
+	// of the flake that Fetch got, which the lock was made from.
+	KeepLock(updated, lockFile string) error
+	// KeptLock gives lockFile if KeepLock left a lock there, and nothing if it
+	// did not. It gives ErrStaleLock when the inputs or the lock of the flake
+	// that Fetch got may have changed since, as the repository then knows
+	// better.
+	KeptLock(lockFile string) (string, error)
 	// PushLock commits the lock on top of what Fetch got and pushes it, unless
 	// it is the one already there. It never overrides what others pushed in the
 	// meantime. Once the repository has the lock, it removes lockFile, so what
