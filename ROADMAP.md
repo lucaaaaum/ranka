@@ -111,7 +111,7 @@
 - [x] The builder builds every `nixosConfigurations.<host>`.
 - [x] The builder builds from its clone of the repository, so only Git needs to reach it.
 - [x] The builder builds every system in a single `nix build`.
-- [x] A publication uses the lock of the last update while the repository lacks it.
+- [x] A publication uses the lock of the last update while the repository lacks it and its `flake.nix` and `flake.lock` have not changed since.
 - [x] Nix never changes the lock during a build: a lock that misses an input is an error.
 - [ ] Decide: several builders, one per architecture or in parallel.
 - [ ] Decide: how ranka picks the builder (scores from the time real builds took, plus the hardware and architectures each node announces).

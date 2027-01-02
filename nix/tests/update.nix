@@ -140,9 +140,11 @@ pkgs.testers.runNixOSTest {
         "git -C /root/fleet -c user.name=Machado -c user.email=machado@localhost commit --quiet --all --message Publish",
         "git -C /root/fleet push --quiet /root/fleet.git HEAD:main",
     )
+    ada.succeed("git -C /root/fleet.git show main~2:flake.lock > /var/lib/ranka/flake.lock")
     machado.succeed("ranka publish")
     for name, machine in (("ada", ada), ("machado", machado), ("grace", grace)):
         machine.wait_until_succeeds(f"grep '^{name} two published$' /nix/var/nix/profiles/system/motto", timeout=120)
+    ada.succeed("journalctl --unit ranka | grep 'Ignored the lock of the last update'")
     ada.succeed("test \"$(git -C /root/fleet.git log -1 --format=%s main)\" = Publish")
     for machine in (ada, machado, grace):
         machine.wait_until_succeeds("test $(ranka status | grep --count '✓ updated') = 3", timeout=60)

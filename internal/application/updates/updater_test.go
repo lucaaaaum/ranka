@@ -38,6 +38,8 @@ func systemOf(host nix.Host) nix.StorePath {
 type world struct {
 	hosts  []nix.Host
 	broken []string
+	// keptLockErr is why the lock of the last update can't be used.
+	keptLockErr error
 	// stocking lets a node get the systems of others, as a depot does.
 	stocking bool
 	hold     chan struct{}
@@ -84,6 +86,17 @@ func checkPinned(flake nix.Flake) error {
 
 func (w *world) Fetch(context.Context) (nix.Flake, error) {
 	return "git+file:///fleet?rev=abc", w.record("fetch")
+}
+
+func (w *world) KeepLock(updated, lockFile string) error {
+	return w.record("keep " + updated + " " + lockFile)
+}
+
+func (w *world) KeptLock(lockFile string) (string, error) {
+	if w.keptLockErr != nil {
+		return "", w.keptLockErr
+	}
+	return lockFile, nil
 }
 
 func (w *world) PushLock(_ context.Context, lockFile string) error {
@@ -222,13 +235,14 @@ func activateMessage(host nix.Host) string {
 
 func TestBuilderUpdatesTheFleet(t *testing.T) {
 	hosts := []nix.Host{"ada", "machado", "grace", "capitu"}
-	lockAndBuilds := []string{"fetch", "lock", "build ada /lock", "build machado /lock", "build grace /lock", "build capitu /lock"}
+	lockAndBuilds := []string{"fetch", "lock", "build ada /lock.new", "build machado /lock.new", "build grace /lock.new", "build capitu /lock.new"}
 	sent := func(host nix.Host) []string {
 		return []string{"copy " + string(host), "send " + string(host) + " " + activateMessage(host)}
 	}
 	undelivered := func(host nix.Host) []string {
 		return []string{"send " + string(host) + ` {"kind":"undelivered","system":"` + string(systemOf(host)) + `"}`}
 	}
+	const keep = "keep /lock.new /lock"
 	const push = "push /lock"
 	own := "activate " + string(systemOf("ada"))
 	tests := []struct {
@@ -237,15 +251,16 @@ func TestBuilderUpdatesTheFleet(t *testing.T) {
 		broken []string
 		want   []string
 	}{
-		{name: "every node", hosts: hosts, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
+		{name: "every node", hosts: hosts, want: slices.Concat(lockAndBuilds, []string{keep, push}, sent("machado"), sent("grace"), []string{own})},
 		{name: "a repository out of reach", hosts: hosts, broken: []string{"fetch"}, want: []string{"fetch"}},
-		{name: "a refused push", hosts: hosts, broken: []string{push}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace"), []string{own})},
-		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, []string{push}, sent("machado")[:1], undelivered("machado"), sent("grace"), []string{own})},
-		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, []string{push}, sent("machado"), sent("grace")[:1], undelivered("grace"), []string{own})},
-		{name: "a node without a system", hosts: hosts[:2], want: slices.Concat(lockAndBuilds[:4], []string{push}, sent("machado"), []string{own})},
-		{name: "a broken build", hosts: hosts, broken: []string{"build machado /lock"}, want: lockAndBuilds[:4]},
+		{name: "a refused push", hosts: hosts, broken: []string{push}, want: slices.Concat(lockAndBuilds, []string{keep, push}, sent("machado"), sent("grace"), []string{own})},
+		{name: "a node out of reach", hosts: hosts, broken: []string{"copy machado"}, want: slices.Concat(lockAndBuilds, []string{keep, push}, sent("machado")[:1], undelivered("machado"), sent("grace"), []string{own})},
+		{name: "an order that is not sent", hosts: hosts, broken: sent("grace"), want: slices.Concat(lockAndBuilds, []string{keep, push}, sent("machado"), sent("grace")[:1], undelivered("grace"), []string{own})},
+		{name: "a node without a system", hosts: hosts[:2], want: slices.Concat(lockAndBuilds[:4], []string{keep, push}, sent("machado"), []string{own})},
+		{name: "a broken build", hosts: hosts, broken: []string{"build machado /lock.new"}, want: lockAndBuilds[:4]},
+		{name: "a lock that can't be kept", hosts: hosts, broken: []string{keep}, want: slices.Concat(lockAndBuilds, []string{keep})},
 		{name: "a broken lock", hosts: hosts, broken: []string{"lock"}, want: []string{"fetch", "lock"}},
-		{name: "a broken switch", hosts: hosts[:1], broken: []string{own}, want: []string{"fetch", "lock", "build ada /lock", push, own}},
+		{name: "a broken switch", hosts: hosts[:1], broken: []string{own}, want: []string{"fetch", "lock", "build ada /lock.new", keep, push, own}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -290,13 +305,38 @@ func TestBuilderPublishesTheRepositoryAsItIs(t *testing.T) {
 	}
 }
 
+func TestBuilderPublishesWithALockThatMatchesTheFlake(t *testing.T) {
+	unreadable := errors.New("unreadable")
+	tests := []struct {
+		name  string
+		err   error
+		want  []string
+		fails error
+	}{
+		{name: "a stale lock", err: nix.ErrStaleLock, want: []string{"fetch", "build ada ", "activate " + string(systemOf("ada"))}},
+		{name: "an unreadable lock", err: unreadable, want: []string{"fetch"}, fails: unreadable},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			w := &world{hosts: []nix.Host{"ada"}, keptLockErr: test.err}
+			updater := New(ada, members, "/lock", "/key", w, true, wire{world: w}, w, w, w, w)
+			if err := updater.carryOut(t.Context(), kindPublish); !errors.Is(err, test.fails) {
+				t.Errorf("the publication gave %v, want %v", err, test.fails)
+			}
+			if got := w.recorded(); !slices.Equal(got, test.want) {
+				t.Errorf("did %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestBuilderKeepsTheLockToItself(t *testing.T) {
 	w := &world{hosts: []nix.Host{"ada"}}
 	updater := New(ada, members, "/lock", "/key", w, false, wire{world: w}, w, w, w, w)
 	if err := updater.carryOut(t.Context(), kindUpdate); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"fetch", "lock", "build ada /lock", "activate " + string(systemOf("ada"))}; !slices.Equal(w.recorded(), want) {
+	if want := []string{"fetch", "lock", "build ada /lock.new", "keep /lock.new /lock", "activate " + string(systemOf("ada"))}; !slices.Equal(w.recorded(), want) {
 		t.Errorf("did %q, want %q", w.recorded(), want)
 	}
 }
@@ -341,7 +381,7 @@ func TestBuilderDropsOrdersWhileUpdating(t *testing.T) {
 
 	updater.Receive(machado, message{Kind: kindUpdate}.encode())
 	eventually(t, "a second update", func() bool {
-		return len(w.recorded()) == 10 && !updater.updating.Load()
+		return len(w.recorded()) == 12 && !updater.updating.Load()
 	})
 }
 

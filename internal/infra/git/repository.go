@@ -2,7 +2,10 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,6 +66,69 @@ func (r *FlakeRepository) git(ctx context.Context, args ...string) ([]byte, erro
 	return r.command(ctx, "git", append([]string{"-C", r.clone}, args...)...)
 }
 
+// KeepLock forgets the old origin first, so being cut short leaves a lock of
+// unknown origin, which is never used, rather than one with the wrong origin.
+func (r *FlakeRepository) KeepLock(updated, lockFile string) error {
+	origin, err := r.origin()
+	if err != nil {
+		return err
+	}
+	if err := removeIfThere(originFile(lockFile)); err != nil {
+		return err
+	}
+	if err := os.Rename(updated, lockFile); err != nil {
+		return err
+	}
+	return os.WriteFile(originFile(lockFile), []byte(origin), 0o600)
+}
+
+// origin identifies the flake by the files that decide its inputs, since the
+// clone is too shallow to compare commits, and a commit that leaves both alone
+// does not make a lock stale.
+func (r *FlakeRepository) origin() (string, error) {
+	dir := filepath.Join(r.clone, r.repository.Dir)
+	flake, err := os.ReadFile(filepath.Join(dir, "flake.nix"))
+	if err != nil {
+		return "", err
+	}
+	lock, err := os.ReadFile(filepath.Join(dir, "flake.lock"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return fmt.Sprintf("%x %x", sha256.Sum256(flake), sha256.Sum256(lock)), nil
+}
+
+func removeIfThere(file string) error {
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func originFile(lockFile string) string {
+	return lockFile + ".origin"
+}
+
+func (r *FlakeRepository) KeptLock(lockFile string) (string, error) {
+	if _, err := os.Stat(lockFile); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	current, err := r.origin()
+	if err != nil {
+		return "", err
+	}
+	kept, err := os.ReadFile(originFile(lockFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if string(kept) != current {
+		return "", nix.ErrStaleLock
+	}
+	return lockFile, nil
+}
+
 func (r *FlakeRepository) PushLock(ctx context.Context, lockFile string) error {
 	lock, err := os.ReadFile(lockFile)
 	if err != nil {
@@ -93,5 +159,5 @@ func (r *FlakeRepository) PushLock(ctx context.Context, lockFile string) error {
 }
 
 func (r *FlakeRepository) handOver(lockFile string) error {
-	return os.Remove(lockFile)
+	return errors.Join(os.Remove(lockFile), removeIfThere(originFile(lockFile)))
 }
